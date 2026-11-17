@@ -511,6 +511,22 @@ bool ggml_cuda_should_use_mmq(enum ggml_type type, int cc, int64_t ne11, int64_t
         return true;
     }
 
+    if (GGML_CUDA_CC_IS_RDNA2(cc) && n_experts == 0) {
+        // RDNA2 has no matrix instructions; the dp4a MMQ of the low-bit K-quants is slower than dequantization + hipBLAS
+        // (about 950 t/s for a 14B model whatever the type) from a batch size on. RX 6900 XT, Qwen3-14B Q2_K / Q3_K_M
+        // (mixed, llama-quantize default), pp2048: q2_K 731 -> 929 (ub 512), 752 -> 935 (ub 2048); q3_K 940 -> 944 (ub 512),
+        // 937 -> 1036 (ub 2048). q6_K stays on MMQ: hipBLAS is 13 % faster on a pure q6_K model but 7-9 % slower in
+        // Q4_K_M/Q4_K_XL models (Magistral 622 -> 569, Qwen3.5-9B 1777 -> 1646)
+        switch (type) {
+            case GGML_TYPE_Q2_K:
+                return ne11 < 256;
+            case GGML_TYPE_Q3_K:
+                return ne11 < 1024;
+            default:
+                break;
+        }
+    }
+
     // gfx900 (Vega 10), gfx909, and gfx90c lack native dp4a, losing to dequant + hipBLAS
     // for dense matrices; keep MMQ only for MoE, where the
     // hipBLAS path is much slower.

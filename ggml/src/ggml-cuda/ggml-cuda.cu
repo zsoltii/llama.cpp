@@ -3204,6 +3204,48 @@ static bool ggml_cuda_is_view_or_noop(const ggml_tensor * t) {
            t->op == GGML_OP_VIEW || t->op == GGML_OP_PERMUTE || t->op == GGML_OP_NONE;
 }
 
+// GGML_CUDA_OP_PROF=1: GPU time per op / quantization type / batch class, printed to stderr at exit (CUDA graphs are disabled
+// while it is on, every node is synchronized, so the total is longer than a normal run but the shares are meaningful)
+struct ggml_cuda_op_prof {
+    const bool on = ggml_cuda_env_flag("GGML_CUDA_OP_PROF");
+    std::map<std::string, std::pair<double, int>> times;
+    cudaEvent_t e0 = nullptr;
+    cudaEvent_t e1 = nullptr;
+
+    static std::string key(const ggml_tensor * node) {
+        std::string k = ggml_op_name(node->op);
+        if (node->src[0] != nullptr) {
+            k += std::string(" ") + ggml_type_name(node->src[0]->type);
+        }
+        if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) {
+            const int64_t n = node->op == GGML_OP_MUL_MAT ? node->src[1]->ne[1] : node->src[2]->ne[1];
+            k += n == 1 ? " n=1" : n <= 8 ? " n<=8" : " n>8";
+        } else if (node->op == GGML_OP_FLASH_ATTN_EXT) {
+            k += node->src[0]->ne[1] == 1 ? " n=1" : " n>1";
+        }
+        return k;
+    }
+
+    ~ggml_cuda_op_prof() {
+        if (!on || times.empty()) {
+            return;
+        }
+        std::vector<std::pair<std::string, std::pair<double, int>>> v(times.begin(), times.end());
+        std::sort(v.begin(), v.end(), [](const auto & a, const auto & b) { return a.second.first > b.second.first; });
+        double total = 0.0;
+        for (const auto & e : v) {
+            total += e.second.first;
+        }
+        fprintf(stderr, "\nGGML_CUDA_OP_PROF total %.1f ms\n", total / 1000.0);
+        for (size_t i = 0; i < v.size() && i < 24; ++i) {
+            fprintf(stderr, "  %6.2f%% %9.1f ms %8d calls %8.1f us/call  %s\n", 100.0 * v[i].second.first / total,
+                    v[i].second.first / 1000.0, v[i].second.second, v[i].second.first / v[i].second.second, v[i].first.c_str());
+        }
+    }
+};
+
+static ggml_cuda_op_prof g_cuda_op_prof;
+
 #ifdef USE_CUDA_GRAPH
 static bool ggml_cuda_graph_debug_enabled() {
     static const bool enabled = ggml_cuda_env_flag("GGML_CUDA_GRAPH_DEBUG");
@@ -3211,6 +3253,10 @@ static bool ggml_cuda_graph_debug_enabled() {
 }
 
 static bool ggml_cuda_graph_check_compability(ggml_cgraph * cgraph) {
+
+    if (g_cuda_op_prof.on) {
+        return false;
+    }
 
     bool use_cuda_graph = true;
     // Loop over nodes in GGML graph to obtain info needed for CUDA graph
@@ -5360,7 +5406,23 @@ static void ggml_cuda_graph_evaluate_and_capture(ggml_backend_cuda_context * cud
                 GGML_UNUSED(integrated);
 #endif  // NDEBUG
 
+                if (g_cuda_op_prof.on && g_cuda_op_prof.e0 == nullptr) {
+                    CUDA_CHECK(cudaEventCreateWithFlags(&g_cuda_op_prof.e0, 0));
+                    CUDA_CHECK(cudaEventCreateWithFlags(&g_cuda_op_prof.e1, 0));
+                }
+                if (g_cuda_op_prof.on) {
+                    CUDA_CHECK(cudaEventRecord(g_cuda_op_prof.e0, cuda_ctx->stream()));
+                }
                 bool ok = ggml_cuda_compute_forward(*cuda_ctx, node);
+                if (g_cuda_op_prof.on) {
+                    CUDA_CHECK(cudaEventRecord(g_cuda_op_prof.e1, cuda_ctx->stream()));
+                    CUDA_CHECK(cudaEventSynchronize(g_cuda_op_prof.e1));
+                    float ms = 0.0f;
+                    CUDA_CHECK(cudaEventElapsedTime(&ms, g_cuda_op_prof.e0, g_cuda_op_prof.e1));
+                    auto & e = g_cuda_op_prof.times[ggml_cuda_op_prof::key(node)];
+                    e.first += 1000.0 * ms;
+                    e.second++;
+                }
                 if (!ok) {
                     GGML_LOG_ERROR("%s: op not supported %s (%s)\n", __func__, node->name, ggml_op_name(node->op));
                 }
