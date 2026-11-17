@@ -927,11 +927,32 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
             for (int i0 = 0; i0 < I; i0 += warp_size) {
                 const int i = i0 + threadIdx.x;
 
+#ifdef GGML_USE_HIP
+                // x_qs holds one nibble per byte and x_dm one (d*scale, -dmin*min) pair per sub-block
+                // (see ggml_cuda_mmq_load_tiles_q4_K)
+                const int * xq = &x_qs[i*(2*MMQ_TILE_NE_K + 1) + k0];
+                const int * yq = &y_qs[j*MMQ_TILE_Y_K + k01];
+
+                float acc = 0.0f;
+#pragma unroll
+                for (int s = 0; s < 2; ++s) {
+                    int sumi = 0;
+#pragma unroll
+                    for (int l = 0; l < QI8_1; ++l) {
+                        sumi = ggml_cuda_dp4a(xq[8*s + l], yq[8*s + l], sumi);
+                    }
+                    const float2 xf  = __half22float2(x_dm[i*9 + k0/8 + s]);
+                    const float2 ds8 = __half22float2(y_ds[j*MMQ_TILE_Y_K + k01/QI8_1 + s]);
+                    acc += xf.x*ds8.x*sumi + xf.y*ds8.y;
+                }
+                sum[j0/nwarps*I/warp_size + i0/warp_size] += acc;
+#else
                 const uint8_t * sc = (const uint8_t *) &x_sc[i * (MMQ_TILE_NE_K/8) + i/8 + k0/32] + 2*(k01/16);
 
                 sum[j0/nwarps*I/warp_size + i0/warp_size] += vec_dot_q4_K_q8_1_impl_mmq(
                     &x_qs[i*(MMQ_TILE_NE_K + 1) + k0/2], &y_qs[j*MMQ_TILE_Y_K + k01], sc, sc+8,
                     x_dm[i], &y_ds[j*MMQ_TILE_Y_K + k01/QI8_1]);
+#endif // GGML_USE_HIP
             }
         }
     }
@@ -962,11 +983,31 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
             for (int i0 = 0; i0 < I; i0 += warp_size) {
                 const int i = i0 + threadIdx.x;
 
+#ifdef GGML_USE_HIP
+                // x_dm holds one (d*scale, -dmin*min) pair per sub-block (see ggml_cuda_mmq_load_tiles_q5_K)
+                const int * xq = &x_qs[i*(QR5_K*MMQ_TILE_NE_K + 1) + k0];
+                const int * yq = &y_qs[j*MMQ_TILE_Y_K + k01];
+
+                float acc = 0.0f;
+#pragma unroll
+                for (int s = 0; s < 2; ++s) {
+                    int sumi = 0;
+#pragma unroll
+                    for (int l = 0; l < QI8_1; ++l) {
+                        sumi = ggml_cuda_dp4a(xq[8*s + l], yq[8*s + l], sumi);
+                    }
+                    const float2 xf  = __half22float2(x_dm[i*9 + k0/8 + s]);
+                    const float2 ds8 = __half22float2(y_ds[j*MMQ_TILE_Y_K + k01/QI8_1 + s]);
+                    acc += xf.x*ds8.x*sumi + xf.y*ds8.y;
+                }
+                sum[j0/nwarps*I/warp_size + i0/warp_size] += acc;
+#else
                 const uint8_t * sc = ((const uint8_t *) &x_sc[i * (MMQ_TILE_NE_K/8) + i/8 + k00/32]) + 2*(k01/16);
 
                 sum[j0/nwarps*I/warp_size + i0/warp_size] += vec_dot_q5_K_q8_1_impl_mmq(
                     &x_qs[i*(QR5_K*MMQ_TILE_NE_K + 1) + k0], &y_qs[j*MMQ_TILE_Y_K + k01], sc, sc+8,
                     x_dm[i], &y_ds[j*MMQ_TILE_Y_K + k01/QI8_1]);
+#endif // GGML_USE_HIP
             }
         }
     }
