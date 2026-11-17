@@ -3220,6 +3220,12 @@ struct ggml_cuda_op_prof {
         if (node->op == GGML_OP_MUL_MAT || node->op == GGML_OP_MUL_MAT_ID) {
             const int64_t n = node->op == GGML_OP_MUL_MAT ? node->src[1]->ne[1] : node->src[2]->ne[1];
             k += n == 1 ? " n=1" : n <= 8 ? " n<=8" : " n>8";
+            if (ggml_cuda_env_flag("GGML_CUDA_OP_PROF_SHAPES") && node->src[0]->type != GGML_TYPE_Q4_K) {
+                char b[160];
+                snprintf(b, sizeof(b), " [%s %lldx%lldx%lld, src1 %lldx%lld]", node->src[0]->name, (long long) node->src[0]->ne[0],
+                         (long long) node->src[0]->ne[1], (long long) node->src[0]->ne[2], (long long) node->src[1]->ne[0], (long long) node->src[1]->ne[1]);
+                k += b;
+            }
         } else if (node->op == GGML_OP_FLASH_ATTN_EXT) {
             k += node->src[0]->ne[1] == 1 ? " n=1" : " n>1";
         }

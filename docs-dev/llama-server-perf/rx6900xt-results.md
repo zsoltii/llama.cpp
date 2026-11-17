@@ -429,3 +429,34 @@ The HIP occupancy query is forced to 1 block per CU, so `launch_fattn` sized the
 Validation on this state (ROCm0, Qwen3.5-9B MTP, q8_0 KV, `-c 100000`): FLASH_ATTN_EXT 4828/4828; attachment test 0/6 loops (seeds 7-12, qwen sampling, pp 1175, tg 58.4-59.7, acceptance 0.69-0.72); wikiqa 25/25, abstention 5/5. `loop-run.sh` has no ROCm config, so the story loop test was not run.
 
 Remaining decode gaps at 100k (share of the depth-0 speed lost): gpt-oss 44%, gemma-4-12b 22%, Qwen3.5-9B 20%, Qwen3.8-27B 15%. For gpt-oss the full-attention layers cost about 0.34-0.43 ms each; for Qwen3.8 the iq4_nl kernel (gqa 6) is compute bound in the dequant, about 2x above the bandwidth bound.
+
+## Sixth round (2026-11-17): prefill and decode per quantization type, merge validation
+
+The 6900 XT was power limited to 292 W for this round (reference numbers below were all re-measured in the same session).
+
+**Merge validation (ROCm0, origin/master b12466 merged, Qwen3.5-9B MTP, q8_0 KV, `-c 100000`):** test-backend-ops 21048/21048; wiki QA 25/25, 5/5; attach test 0/24 loops (24/24 `stop`, pp 1172-1176, tg 64.5-66.4, acceptance 0.70-0.75). tg at depth 0 -> 100000, `-r 1` (t/s): Qwen3.5-9B q8_0 63.0 -> 50.6, iq4_nl 62.2 -> 53.6; gpt-oss q8_0 116 -> 72.7; Ornith q8_0 65.0 -> 51.9; gemma-4-12b q8_0 45.8 -> 29.0. A single `-r 1` run can read low after the clock ramp (gpt-oss q8_0 depth 0 read 82.7 once, 116.1-116.2 with `-r 3`).
+
+**Where the prefill time goes.** `GGML_CUDA_OP_PROF=1` (new, CUDA/HIP backend) prints the GPU time per op / quantization type / batch class at exit (graphs are disabled while it is on, every node is synchronized, so per-op times include about 10-13 us of event overhead and the shares are what matters). `GGML_CUDA_OP_PROF_SHAPES=1` adds the tensor name and shape for non-q4_K matmuls. The "MUL_MAT f32/bf16 n>8" rows with 2 calls of 80-90 ms are the one-time rocBLAS initialisation of the first call, not steady-state cost. Prefill is q4_K/q5_K/q6_K/iq4_xs matmul (62-92 %) plus flash attention (2-9 %) in every dense model; decode is mat-vec (50-70 %), FA (5-13 %), and 14-17 us small ops (SET_ROWS, ADD, MUL, ROPE, GET_ROWS, CONCAT).
+
+**MMQ per type, MUL_MAT 4096x512x14336 (TFLOPS):**
+
+| type | before | now |
+|---|---|---|
+| q4_K | 24.9 | 30.0 |
+| q5_K | 25.0 | 26.8 |
+| q6_K | 21.4 | 21.4 |
+| q3_K | 24.4 | 24.4 |
+| q2_K | 18.1 | 18.1 |
+| iq4_nl / iq4_xs / q8_0 | 35.4 / 35.4 / 35.2 | unchanged |
+| iq3_xxs / iq3_s / iq2_xxs / iq2_xs / iq2_s | 33.8 / 32.7 / 33.5 / 30.0 / 29.8 | unchanged |
+
+- **q4_K / q5_K dp4a MMQ (commit c2f03d599).** The loader stores one half2 (d*scale, -dmin*min) per row and 32-value sub-block (row stride 9 half2) and, for q4_K, the nibbles unpacked into bytes; the dot product is 8 dp4a plus two FMAs per sub-block. The J=128 tile is dropped (J=64 is faster with the bigger x tile: q4_K 24.8 at J=128 against 30.1 at J=64). Real models, pp2048: Qwen3.5-9B 1675 -> 1777 (+6 %), Qwen3-14B 953 -> 1009 (+6 %), Magistral 597 -> 623 (+4 %); the share of q6_K/attention keeps the model gain below the kernel gain.
+- **Dead ends:** hoisting the nibble unpack and the scale products per row only (17.9 TFLOPS: the y operands are re-read per row block); unpacked nibbles with the old scale handling (21.8 at J=128, 25.6 at J=64). q6_K already stores bytes; the extra cost is the integer scale multiplies (4x the `v_mad` count of q4_K in the ISA) and a precombined-scale rewrite saves about one of six epilogue ops, so it was not done.
+- **Mat-vec, 4 warps for iq4_nl, iq4_xs, q4_K, q5_K at one column (commit 3be28c63f).** Model tg128 (Qwen3-14B requantized to each type): iq4_nl 49.4 -> 50.8, q5_K 41.9 -> 43.1, q4_K 49.7 -> 50.5, iq4_xs 53.1 -> 53.5. The generic parameter table loses on the heavy types (iq3_s -13 %, q3_K -3 %, q2_K -2 %), 2 or 4 rows per block for iq3_s/q3_K gives +0.5 % / -5 %: dead end. Decode efficiency (share of 512 GB/s): q8_0 92 %, q6_K 93 %, q5_K 83 %, iq4_xs 82 %, q4_K 81 %, iq4_nl 81 %, q3_K 78 %, q2_K 72 %; the rest is the 14-17 us small ops between the matrices.
+- **q2_K / q3_K use dequantization + hipBLAS at large batches on RDNA2 (commit c78c81973).** A 14B model runs at about 950 t/s through hipBLAS whatever the type. Qwen3-14B llama-quantize default Q2_K: pp2048 731 -> 929 (ub 512), 752 -> 935 (ub 2048); Q3_K_M 937 -> 1036 at ub 2048 (equal at ub 512). Thresholds ne11 >= 256 (q2_K) and >= 1024 (q3_K); dense only. **q6_K stays on MMQ:** hipBLAS is +13 % on a pure q6_K file (812 -> 913 at ub 512) but 7-9 % slower in Q4_K models (Magistral 622 -> 569, Qwen3.5-9B 1777 -> 1646; the q6_K matmuls there are 4278 against 2540 us per call), so the pure-type benchmark does not transfer to mixed models.
+
+Reproduce: `~/llama-bench-results/quant-types-rocm.sh` (per-type models from `llama-quantize --pure --allow-requantize`; IQ2_XXS/IQ3_XXS need an imatrix), `prof-models-rocm.sh` (op profile of ten models), `base-rocm-all.sh` (pp2048/tg128 of every model that fits).
+
+Baseline pp2048 / tg128 of every model that fits 16 GB (ROCm0, q8_0 KV, ub 512, 292 W): Qwen3.5-9B 1651 / 63.3, Nemotron Bolt 3956 / 69.7, Ornith 9B 1564 / 65.8, gemma-4-12b 1100 / 45.9, Phi-4 990 / 45.1, Qwen3-14B 953 / 45.3, gpt-oss-20b 2942 / 116.3, gemma-4-26B 2698 / 74.2, Devstral 621 / 28.9 (pp512), flint IQ3_XXS 2224 / 75.0, GLM-4.7-Flash 1696 / 68.1, LFM2.5-24B 3466 / 131.6, Magistral 603 / 29.6, Qwen3.8-27B 646 / 26.0, Muse 510 / 26.5.
+
+Open: decode small-op overhead (SET_ROWS for K and V separately, ADD/MUL/ROPE/GET_ROWS at 14-17 us each in profile mode; fusing K+V SET_ROWS would remove about 4-7 % of the decode step in the profile), q6_K/q2_K/q3_K MMQ epilogues, MoE MUL_MAT_ID prefill (gpt-oss mxfp4 1589 us/call, 37 % of its pp), gemma-4 hd512 quantized tile load. A device-lost event (amdgpu SDMA page fault in llama-bench at 17:58, bus loss at 18:25 after a killed test-backend-ops) happened twice during the session; power was lowered afterwards and it did not recur.
