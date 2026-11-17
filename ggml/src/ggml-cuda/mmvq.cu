@@ -637,6 +637,19 @@ static constexpr __host__ __device__ int calc_nwarps(ggml_type type, int ncols_d
         }
         return generic;
     }
+    if (table_id == MMVQ_PARAMETERS_RDNA2 && ncols_dst == 1 && !small_k) {
+        // RX 6900 XT, Qwen3-14B requantized, tg128 (4 warps instead of 1): iq4_nl 49.4 -> 50.8, q5_K 41.9 -> 43.2,
+        // q4_K 49.7 -> 50.5, iq4_xs 53.1 -> 53.6; the heavier types lose (iq3_s -13 %, q3_K -3 %, q2_K -2 %)
+        switch (type) {
+            case GGML_TYPE_IQ4_NL:
+            case GGML_TYPE_IQ4_XS:
+            case GGML_TYPE_Q4_K:
+            case GGML_TYPE_Q5_K:
+                return 4;
+            default:
+                break;
+        }
+    }
     return 1;
 }
 
