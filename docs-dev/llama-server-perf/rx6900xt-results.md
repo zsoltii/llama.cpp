@@ -438,6 +438,8 @@ The 6900 XT was power limited to 292 W for this round (reference numbers below w
 
 **Where the prefill time goes.** `GGML_CUDA_OP_PROF=1` (new, CUDA/HIP backend) prints the GPU time per op / quantization type / batch class at exit (graphs are disabled while it is on, every node is synchronized, so per-op times include about 10-13 us of event overhead and the shares are what matters). `GGML_CUDA_OP_PROF_SHAPES=1` adds the tensor name and shape for non-q4_K matmuls. The "MUL_MAT f32/bf16 n>8" rows with 2 calls of 80-90 ms are the one-time rocBLAS initialisation of the first call, not steady-state cost. Prefill is q4_K/q5_K/q6_K/iq4_xs matmul (62-92 %) plus flash attention (2-9 %) in every dense model; decode is mat-vec (50-70 %), FA (5-13 %), and 14-17 us small ops (SET_ROWS, ADD, MUL, ROPE, GET_ROWS, CONCAT).
 
+**Validation after the MMQ/mat-vec/BLAS changes (commit c78c81973):** wiki QA 25/25, 5/5; attach test 0/24 loops, 24/24 `stop`, pp 1200-1217 (1172-1176 before), tg 64.0-66.6, acceptance 0.67-0.75; test-backend-ops MUL_MAT 2721/2721 and MUL_MAT_ID 1069/1069 (ROCm0).
+
 **MMQ per type, MUL_MAT 4096x512x14336 (TFLOPS):**
 
 | type | before | now |
