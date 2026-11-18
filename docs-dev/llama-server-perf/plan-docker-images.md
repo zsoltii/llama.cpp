@@ -133,3 +133,14 @@ Qwen3-14B Q4_K_M, `llama-bench -p 512 -n 128 -fa 1 -r 3`, B50 (ANV):
 | host build-vk binary run inside the image | 26.0.8 | 610 | 10.2 |
 
 The last row shows that the binary is not the cause: the old Mesa of Ubuntu 26.04 (26.0.8) halves B50 decode. The image PASSES the functional test, but is not fast on Intel. RADV (6900 XT) is not affected (1201 / 45.5 vs host 1184 / 45.7), nor is the NVIDIA ICD. Options for the Vulkan base: Fedora 45 (Mesa 26.2.6, same as the measured host numbers), Ubuntu 26.04 + a newer Mesa from a third-party PPA, Debian testing, or Mesa built in the image.
+
+### Vulkan image rebuilt on Fedora 45 (2026-11-19): `vulkan-20261119-0001`
+
+Decision (user): Fedora base for the Vulkan image (`docker.io/fedora:45`, `FEDORA_VERSION` build arg; Fedora 46 also exists on Docker Hub). Mesa 26.2.7 from the Fedora repo (host: 26.2.6). 1.11 GB. The Ubuntu variant `vulkan-20261118-2101` is kept locally only, do not push.
+
+| Test | pp512 | tg128 | Result |
+|---|---|---|---|
+| B50 (ANV), Qwen3-14B Q4_K_M | 649 (host 657) | **20.47** (host 20.53, Ubuntu image 10.4) | PASS |
+| T1200 (NVIDIA ICD), Qwen3.5-0.8B Q4_K_M | 2257 | 125.9 | PASS |
+
+The 6900 XT (RADV) was not connected for this rebuild; on the Ubuntu image it matched the host, re-test it when it is in again.
