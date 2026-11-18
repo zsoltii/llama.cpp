@@ -121,3 +121,15 @@ Files: `.devops/fork/` (Dockerfiles, `compose.yaml`, `build-images.sh`, `README.
 | `cuda-20261118-2235` | 4.45 GB | T1200 Qwen3.5-0.8B pp512 1173 / tg128 134, first request 82 ms | PASS |
 
 Findings: the CMake default CUDA arch list builds PTX only for sm50/61/70/75/80/90 and real code for 86/89/120a; on a T1200 (sm75) the first request of every container start took 64 s (JIT, first image `cuda-20261118-2101`, kept locally, do not push). The fork image builds `50-virtual;61;70-virtual;75;80-virtual;86-real;89-real;90-virtual;120a-real`; first request 82 ms, tg128 125.7 -> 134.3 on the T1200. Not tested: CUDA sm61 / sm86 / sm89 / sm120 hardware (needs a 1080 Ti or RTX 3090), Vulkan on Intel (Arc Pro B50), ROCm on archs other than gfx1030. Nothing is pushed; the Docker Hub repo `zsoltiii23/llama.cpp` has to be created (a first push creates it, check the visibility).
+
+### Vulkan image on the Arc Pro B50 (2026-11-18): Mesa version matters
+
+Qwen3-14B Q4_K_M, `llama-bench -p 512 -n 128 -fa 1 -r 3`, B50 (ANV):
+
+| Run | Mesa | pp512 | tg128 |
+|---|---|---|---|
+| host build-vk (Fedora 45) | 26.2.6 | 657 | **20.5** |
+| `vulkan-20261118-2101` image (Ubuntu 26.04) | 26.0.8 | 620 | **10.4** |
+| host build-vk binary run inside the image | 26.0.8 | 610 | 10.2 |
+
+The last row shows that the binary is not the cause: the old Mesa of Ubuntu 26.04 (26.0.8) halves B50 decode. The image PASSES the functional test, but is not fast on Intel. RADV (6900 XT) is not affected (1201 / 45.5 vs host 1184 / 45.7), nor is the NVIDIA ICD. Options for the Vulkan base: Fedora 45 (Mesa 26.2.6, same as the measured host numbers), Ubuntu 26.04 + a newer Mesa from a third-party PPA, Debian testing, or Mesa built in the image.
