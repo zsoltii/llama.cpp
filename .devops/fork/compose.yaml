@@ -1,0 +1,73 @@
+# llama.cpp images for CUDA, ROCm and Vulkan; llama.cpp is compiled inside `docker compose build`.
+#   ./build-images.sh build [cuda|rocm|vulkan ...]   # sets IMAGE_STAMP=yyyyMMdd-HHmm, builds one backend at a time
+#   ./build-images.sh test cuda <model.gguf>
+#   IMAGE_STAMP=latest LLAMA_HF=unsloth/Qwen3-14B-GGUF:Q4_K_M docker compose --profile cuda up   # run, HF cache mounted read-only
+# Image names: zsoltiii23/llama.cpp:cuda-<stamp>, :rocm-<stamp>, :vulkan-<stamp>
+
+x-build-args: &build-args
+  BUILD_DATE: ${BUILD_DATE:-N/A}
+  APP_VERSION: ${APP_VERSION:-N/A}
+  APP_REVISION: ${APP_REVISION:-N/A}
+
+x-server: &server
+  restart: "no"
+  ports: [ "${LLAMA_BIND:-127.0.0.1:8080}:8080" ]
+  # the host Hugging Face cache, read-only; the model is resolved with -hf and never downloaded (--offline)
+  volumes: [ "${HF_CACHE_DIR:-${HOME}/.cache/huggingface}:/root/.cache/huggingface:ro" ]
+  command: [ "-hf", "${LLAMA_HF:-unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M}", "--offline", "-ngl", "99", "-fa", "on" ]
+
+services:
+  cuda:
+    <<: *server
+    profiles: [ cuda ]
+    image: zsoltiii23/llama.cpp:cuda-${IMAGE_STAMP:?set by build-images.sh, format yyyyMMdd-HHmm}
+    build:
+      context: ../..
+      dockerfile: .devops/fork/cuda.Dockerfile
+      target: server
+      args:
+        <<: *build-args
+        # the CMake default has only PTX for sm50/61/70/75/80/90 (JIT at every container start, 64 s on a T1200);
+        # same coverage, but real code for Pascal (61) and Turing (75) too ("61" = PTX + SASS)
+        CUDA_DOCKER_ARCH: ${CUDA_DOCKER_ARCH:-50-virtual;61;70-virtual;75;80-virtual;86-real;89-real;90-virtual;120a-real}
+    deploy:
+      resources:
+        reservations:
+          devices: [ { driver: nvidia, count: all, capabilities: [ gpu ] } ]
+
+  rocm:
+    <<: *server
+    profiles: [ rocm ]
+    image: zsoltiii23/llama.cpp:rocm-${IMAGE_STAMP:?set by build-images.sh, format yyyyMMdd-HHmm}
+    build:
+      context: ../..
+      dockerfile: .devops/fork/rocm.Dockerfile
+      target: server
+      args: *build-args
+    devices: [ "/dev/kfd", "/dev/dri" ]
+    group_add: [ video, "${RENDER_GID:-105}" ]
+    security_opt: [ "seccomp=unconfined" ]
+
+  vulkan:
+    <<: *server
+    profiles: [ vulkan ]
+    image: zsoltiii23/llama.cpp:vulkan-${IMAGE_STAMP:?set by build-images.sh, format yyyyMMdd-HHmm}
+    build:
+      context: ../..
+      dockerfile: .devops/fork/vulkan.Dockerfile
+      target: server
+      args: *build-args
+    devices: [ "/dev/dri" ]
+    group_add: [ video, "${RENDER_GID:-105}" ]
+
+  # the same Vulkan image on an NVIDIA GPU (the container toolkit injects the Vulkan ICD with the graphics capability)
+  vulkan-nvidia:
+    <<: *server
+    profiles: [ vulkan-nvidia ]
+    image: zsoltiii23/llama.cpp:vulkan-${IMAGE_STAMP:?set by build-images.sh, format yyyyMMdd-HHmm}
+    environment:
+      NVIDIA_DRIVER_CAPABILITIES: all
+    deploy:
+      resources:
+        reservations:
+          devices: [ { driver: nvidia, count: all, capabilities: [ gpu ] } ]
