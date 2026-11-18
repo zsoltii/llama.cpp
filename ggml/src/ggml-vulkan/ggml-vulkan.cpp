@@ -8407,10 +8407,16 @@ static void ggml_vk_mul_mat_id_q_f16(ggml_backend_vk_context * ctx, vk_context& 
                                                   y_decode_vector_staging || y_needs_k_padding);
     const bool qy_needs_dequant = y_needs_reformat;
 
-    const uint32_t kpad = quantize_y ? 0 : ggml_vk_align_size(ne10, ggml_vk_guess_matmul_pipeline_align_map(ctx, *mmp_map, ne01, nei1, true));
+    // The tile is chosen from the number of rows per expert, not from the whole batch: with many experts only a few tokens
+    // land on each one and a large tile is mostly idle. RX 6900 XT (RADV), pp2048: flint (256 experts, 6 used, 12 tokens
+    // per expert) +5.5 % with the smallest tile; gemma-4-26B (32 per expert), gpt-oss (64) and LFM2.5 (more) are not changed.
+    const uint32_t tokens_per_expert = (uint32_t) std::max<uint64_t>(1, (uint64_t) nei0 * nei1 / std::max<uint64_t>(1, n_as));
+    const uint32_t n_sel = tokens_per_expert < 16 ? std::min<uint32_t>(16, (uint32_t) nei1) : (uint32_t) nei1;
+
+    const uint32_t kpad = quantize_y ? 0 : ggml_vk_align_size(ne10, ggml_vk_guess_matmul_pipeline_align_map(ctx, *mmp_map, ne01, n_sel, true));
     const bool aligned = !quantize_y && ne10 == kpad && ne01 > 8 && nei1 > 8;
 
-    vk_pipeline pipeline = ggml_vk_guess_matmul_pipeline_map(ctx, *mmp_map, ne01, nei1, aligned, true);
+    vk_pipeline pipeline = ggml_vk_guess_matmul_pipeline_map(ctx, *mmp_map, ne01, n_sel, aligned, true);
 
     const uint32_t bn = pipeline->wg_denoms[1];
     const uint64_t max_tiles = ggml_vk_mul_mat_id_max_tiles(n_as, nei0 * nei1, bn);

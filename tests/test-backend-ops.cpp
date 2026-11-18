@@ -14371,6 +14371,12 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_perf() {
         }
     }
 
+    // prefill ubatch (n = 512) dense matmul shapes of gemma-4-26B-A4B (q8_0 attention / shared FFN weights): (m, k)
+    for (const std::pair<int64_t, int64_t> & mk : std::vector<std::pair<int64_t, int64_t>>{
+            { 2048, 2816 }, { 4096, 2816 }, { 2112, 2816 }, { 2816, 2112 }, { 2816, 4096 }, { 8192, 2816 }, { 2816, 8192 } }) {
+        test_cases.emplace_back(new test_mul_mat(GGML_TYPE_Q8_0, GGML_TYPE_F32, mk.first, 512, mk.second, {1, 1}, {1, 1}));
+    }
+
     // single-token decode attention at 100k depth: Qwen3.5-9B / Ornith (hd256, 4 KV heads, gqa 4), gemma-4-12b global layers
     // (hd512, 1 KV head, gqa 16), gpt-oss-20b full-attention layers (hd64, 8 KV heads, gqa 8, sinks)
     for (ggml_type t : { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL }) {
