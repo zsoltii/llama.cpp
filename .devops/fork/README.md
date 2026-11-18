@@ -21,32 +21,29 @@ The build context is the working tree (uncommitted changes end up in the image; 
 
 ## Example commands (host Hugging Face cache mounted read-only, nothing is downloaded)
 
-`HF=~/.cache/huggingface`; the model is resolved with `-hf` from the cache, `--offline` forbids network access.
+Every command is self-contained (no shell variables to set first); the model is resolved with `-hf` from the cache, `--offline` forbids network access.
 
 ```bash
-HF=$HOME/.cache/huggingface
-RENDER=$(getent group render | cut -d: -f3)
-
 # CUDA (NVIDIA container toolkit)
-docker run --rm --gpus all -v $HF:/root/.cache/huggingface:ro -p 127.0.0.1:8080:8080 \
+docker run --rm --gpus all -v $HOME/.cache/huggingface:/root/.cache/huggingface:ro -p 127.0.0.1:8080:8080 \
   zsoltiii23/llama.cpp:cuda-latest -hf unsloth/Qwen3-14B-GGUF:Q4_K_M --offline -ngl 99 -fa on
 
 # ROCm (AMD GPU)
-docker run --rm --device /dev/kfd --device /dev/dri --group-add video --group-add $RENDER \
-  --security-opt seccomp=unconfined -v $HF:/root/.cache/huggingface:ro -p 127.0.0.1:8080:8080 \
+docker run --rm --device /dev/kfd --device /dev/dri --group-add video --group-add $(getent group render | cut -d: -f3) \
+  --security-opt seccomp=unconfined -v $HOME/.cache/huggingface:/root/.cache/huggingface:ro -p 127.0.0.1:8080:8080 \
   zsoltiii23/llama.cpp:rocm-latest -hf unsloth/Qwen3-14B-GGUF:Q4_K_M --offline -ngl 99 -fa on
 
 # Vulkan on AMD / Intel (Mesa RADV / ANV)
-docker run --rm --device /dev/dri --group-add video --group-add $RENDER \
-  -v $HF:/root/.cache/huggingface:ro -p 127.0.0.1:8080:8080 \
+docker run --rm --device /dev/dri --group-add video --group-add $(getent group render | cut -d: -f3) \
+  -v $HOME/.cache/huggingface:/root/.cache/huggingface:ro -p 127.0.0.1:8080:8080 \
   zsoltiii23/llama.cpp:vulkan-latest -hf unsloth/Qwen3-14B-GGUF:Q4_K_M --offline -ngl 99 -fa on
 
 # Vulkan on NVIDIA
-docker run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=all -v $HF:/root/.cache/huggingface:ro -p 127.0.0.1:8080:8080 \
+docker run --rm --gpus all -e NVIDIA_DRIVER_CAPABILITIES=all -v $HOME/.cache/huggingface:/root/.cache/huggingface:ro -p 127.0.0.1:8080:8080 \
   zsoltiii23/llama.cpp:vulkan-latest -hf unsloth/Qwen3-14B-GGUF:Q4_K_M --offline -ngl 99 -fa on
 
 # benchmark instead of the server (same image, other entrypoint; pick one GPU with -dev if the host has several)
-docker run --rm --gpus all -v $HF:/root/.cache/huggingface:ro --entrypoint /app/llama-bench \
+docker run --rm --gpus all -v $HOME/.cache/huggingface:/root/.cache/huggingface:ro --entrypoint /app/llama-bench \
   zsoltiii23/llama.cpp:cuda-latest -hf unsloth/Qwen3-14B-GGUF:Q4_K_M --offline -p 512 -n 128 -ngl 99 -fa 1 -r 3
 
 # list the devices an image sees
