@@ -17,7 +17,8 @@ IMAGE_STAMP=latest .devops/fork/build-images.sh test rocm unsloth/Qwen3-14B-GGUF
 
 The build context is the working tree (uncommitted changes end up in the image; the revision label gets `-dirty`).
 `test` without a model runs the GPU-less checks; with a model (`user/repo[:quant]` from the host HF cache) it runs `llama-bench` and a server request on the GPU.
-`NGL=<n>` and `DEVICE=<name>` select the offload and the device (e.g. `DEVICE=Vulkan0`).
+`NGL=<n>` and `DEVICE=<name>` select the offload and the device (e.g. `DEVICE=Vulkan0`); `GPUS=<index|uuid|all>` sets `NVIDIA_VISIBLE_DEVICES` (the NVIDIA tests run with `--runtime nvidia`); with several GPUs pick one with `DEVICE=CUDA1` / `DEVICE=Vulkan1`. The test fails when the container sees no GPU.
+Note: a GPU hot-plugged after the Docker daemon started may be missing with `--gpus all` (seen with an eGPU RTX 3090: only the laptop GPU showed up); `--runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all` shows all of them (`--gpus device=1` works for CUDA but exposes no Vulkan device for the eGPU).
 
 ## Example commands (host Hugging Face cache mounted read-only, nothing is downloaded)
 

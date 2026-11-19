@@ -2,7 +2,7 @@
 #   ./build-images.sh build [cuda|rocm|vulkan ...]   # sets IMAGE_STAMP=yyyyMMdd-HHmm, builds one backend at a time
 #   ./build-images.sh test cuda <model.gguf>
 #   IMAGE_STAMP=latest LLAMA_HF=unsloth/Qwen3-14B-GGUF:Q4_K_M docker compose --profile cuda up   # run, HF cache mounted read-only
-# Image names: zsoltiii23/llama.cpp:cuda-<stamp>, :rocm-<stamp>, :vulkan-<stamp>
+# Image names: zsoltiii23/llama.cpp:cuda-<stamp> (CUDA 13), :cuda12-<stamp> (CUDA 12), :rocm-<stamp>, :vulkan-<stamp>
 
 x-build-args: &build-args
   BUILD_DATE: ${BUILD_DATE:-N/A}
@@ -17,6 +17,8 @@ x-server: &server
   command: [ "-hf", "${LLAMA_HF:-unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M}", "--offline", "-ngl", "99", "-fa", "on" ]
 
 services:
+  # CUDA 13.0 (needs a host driver >= 580; CUDA 13 dropped Pascal/Volta, sm61 / sm70 are in the cuda12 image).
+  # 13.1+ would need driver >= 590, so the image stays on 13.0.x.
   cuda:
     <<: *server
     profiles: [ cuda ]
@@ -27,9 +29,28 @@ services:
       target: server
       args:
         <<: *build-args
+        CUDA_VERSION: ${CUDA13_VERSION:-13.0.2}
+        CUDA_DOCKER_ARCH: ${CUDA13_DOCKER_ARCH:-75;80-virtual;86-real;89-real;90-virtual;120a-real}
+    deploy:
+      resources:
+        reservations:
+          devices: [ { driver: nvidia, count: all, capabilities: [ gpu ] } ]
+
+  # CUDA 12.8.1: Pascal (1080 Ti, sm61) to Blackwell, driver >= 570
+  cuda12:
+    <<: *server
+    profiles: [ cuda12 ]
+    image: zsoltiii23/llama.cpp:cuda12-${IMAGE_STAMP:?set by build-images.sh, format yyyyMMdd-HHmm}
+    build:
+      context: ../..
+      dockerfile: .devops/fork/cuda.Dockerfile
+      target: server
+      args:
+        <<: *build-args
+        CUDA_VERSION: ${CUDA12_VERSION:-12.8.1}
         # the CMake default has only PTX for sm50/61/70/75/80/90 (JIT at every container start, 64 s on a T1200);
         # same coverage, but real code for Pascal (61) and Turing (75) too ("61" = PTX + SASS)
-        CUDA_DOCKER_ARCH: ${CUDA_DOCKER_ARCH:-50-virtual;61;70-virtual;75;80-virtual;86-real;89-real;90-virtual;120a-real}
+        CUDA_DOCKER_ARCH: ${CUDA12_DOCKER_ARCH:-50-virtual;61;70-virtual;75;80-virtual;86-real;89-real;90-virtual;120a-real}
     deploy:
       resources:
         reservations:

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# build-images.sh build [cuda|rocm|vulkan ...]   build the images (default: all three), one at a time
-# build-images.sh test <cuda|rocm|vulkan|vulkan-nvidia> [user/repo[:quant]]   level 0 (no GPU), and level 1 with a model from the host HF cache (-hf --offline)
-# build-images.sh push [cuda|rocm|vulkan ...]    push the images of the last build and their -latest tags (only after the tests passed)
+# build-images.sh build [cuda|cuda12|rocm|vulkan ...]   build the images (default: all three), one at a time
+# build-images.sh test <cuda|cuda12|rocm|vulkan|vulkan-nvidia> [user/repo[:quant]]   level 0 (no GPU), and level 1 with a model from the host HF cache (-hf --offline)
+# build-images.sh push [cuda|cuda12|rocm|vulkan ...]    push the images of the last build and their -latest tags (only after the tests passed)
+# GPUS=<index|uuid|all> is NVIDIA_VISIBLE_DEVICES (NVIDIA images run with --runtime nvidia; --gpus device=N does not expose an eGPU to Vulkan); DEVICE=<name> is the -dev of llama.cpp inside the container
 # every build also tags <backend>-latest; IMAGE_STAMP=latest build-images.sh test <backend> ... tests that tag
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -14,7 +15,7 @@ compose() { docker compose -f compose.yaml "$@"; }
 
 case "$cmd" in
 build)
-    backends=("$@"); [ ${#backends[@]} -gt 0 ] || backends=(cuda vulkan rocm)
+    backends=("$@"); [ ${#backends[@]} -gt 0 ] || backends=(cuda cuda12 vulkan rocm)
     export IMAGE_STAMP=${IMAGE_STAMP:-$(date +%Y%m%d-%H%M)}
     root=$(git rev-parse --show-toplevel)
     export BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -38,8 +39,8 @@ test)
     img_b=${b%-nvidia}; img=$REPO:$img_b-$stamp
     render_gid=$(getent group render | cut -d: -f3)
     case "$b" in
-        cuda)          gpu=(--gpus all) ;;
-        vulkan-nvidia) gpu=(--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all) ;;
+        cuda|cuda12)   gpu=(--runtime nvidia -e NVIDIA_VISIBLE_DEVICES="${GPUS:-all}") ;;
+        vulkan-nvidia) gpu=(--runtime nvidia -e NVIDIA_VISIBLE_DEVICES="${GPUS:-all}" -e NVIDIA_DRIVER_CAPABILITIES=all) ;;
         rocm)          gpu=(--device /dev/kfd --device /dev/dri --group-add video --group-add "$render_gid" --security-opt seccomp=unconfined) ;;
         vulkan)        gpu=(--device /dev/dri --group-add video --group-add "$render_gid") ;;
         *) echo "unknown backend $b"; exit 2 ;;
@@ -62,7 +63,15 @@ test)
         dev=${DEVICE:+-dev $DEVICE}; ngl=${NGL:-99}
         run=(docker run "${gpu[@]}" -v "$hf:/root/.cache/huggingface:ro")
         echo "== level 1: $img on the GPU, -hf $model (ngl $ngl ${DEVICE:+device $DEVICE})"
-        echo "-- devices with GPU access:"; "${run[@]}" --rm --entrypoint /app/llama-server "$img" --list-devices 2>&1 | tail -6
+        echo "-- devices with GPU access:"
+        devs=$("${run[@]}" --rm --entrypoint /app/llama-server "$img" --list-devices 2>&1 | tail -6); echo "$devs"
+        # without a GPU the bench would silently run on the CPU: that is a failure, not a pass
+        if ! echo "$devs" | grep -qE '^ +(CUDA|ROCm|Vulkan)[0-9]+:'; then
+            echo "FAIL: the container sees no GPU"; echo "== $b: FAIL"; exit 1
+        fi
+        if [ -n "${DEVICE:-}" ] && ! echo "$devs" | grep -qE "^ +$DEVICE:"; then
+            echo "FAIL: device $DEVICE not in the list"; echo "== $b: FAIL"; exit 1
+        fi
         "${run[@]}" --rm --entrypoint /app/llama-bench "$img" -hf "$model" --offline -p 512 -n 128 -ngl "$ngl" -fa 1 -r 3 $dev 2>&1 | tail -6
         name=llama-test-$b-$$
         "${run[@]}" -d --name "$name" -p 127.0.0.1:18080:8080 "$img" -hf "$model" --offline -ngl "$ngl" -fa on -c 2048 $dev >/dev/null
@@ -82,7 +91,7 @@ test)
     ;;
 push)
     stamp=$(cat "$STATE/last-stamp")
-    backends=("$@"); [ ${#backends[@]} -gt 0 ] || backends=(cuda vulkan rocm)
+    backends=("$@"); [ ${#backends[@]} -gt 0 ] || backends=(cuda cuda12 vulkan rocm)
     for b in "${backends[@]}"; do docker push "$REPO:$b-$stamp"; docker push "$REPO:$b-latest"; done
     ;;
 *) echo "unknown command $cmd"; exit 2 ;;
