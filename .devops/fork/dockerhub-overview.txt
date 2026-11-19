@@ -1,62 +1,54 @@
-================================================================================
-zsoltiii23/llama.cpp  -  Docker Hub repository overview
-================================================================================
+# English
 
---------------------------------------------------------------------------------
-ENGLISH
---------------------------------------------------------------------------------
+## What is this
 
-WHAT IS THIS
 llama.cpp (server + command line tools) built from a performance-tuned fork
 (branch "speedup"), one image per GPU backend. llama.cpp is compiled inside
 the image build, for the backend named in the tag. Each image contains
 llama-server (default entrypoint), llama-cli, llama-completion, llama-bench,
 llama-quantize and llama-perplexity in /app.
 
-SOURCE  GitHub: https://github.com/zsoltii/llama.cpp  (branch: speedup)
+**Source:** https://github.com/zsoltii/llama.cpp (branch: `speedup`)
 
-TAGS   zsoltiii23/llama.cpp:<backend>-<yyyyMMdd-HHmm>   fixed build
-       zsoltiii23/llama.cpp:<backend>-latest            newest build
+## Tags
 
-  cuda     NVIDIA, CUDA 13.0.2. Turing (sm75) and newer: RTX 20/30/40/50, T4,
-           A100, H100. Host driver >= 580.
-  cuda12   NVIDIA, CUDA 12.8.1. Pascal (sm61) and newer: GTX 10xx, V100 and
-           everything in "cuda". Host driver >= 570. Use this for old cards.
-  rocm     AMD, ROCm 7.2.1. gfx908, gfx90a, gfx942, gfx1030 (RX 6800/6900),
-           gfx1100-1102 (RX 7000), gfx1150/1151, gfx1200/1201 (RX 9000).
-           Large image (~23 GB local, ~7.8 GB download).
-  vulkan   Any Vulkan GPU: AMD (RADV), Intel (ANV, e.g. Arc), NVIDIA.
-           Fedora 45 base with Mesa 26.2 (small: ~0.4 GB download).
-           Note: Mesa 26.0.8 (Ubuntu 26.04) halves Intel Arc decode speed,
-           that is why this image is Fedora based.
+```text
+zsoltiii23/llama.cpp:<backend>-<yyyyMMdd-HHmm>   fixed build
+zsoltiii23/llama.cpp:<backend>-latest            newest build
+```
+
+- **`cuda`**: NVIDIA, CUDA 13.0.2. Turing (sm75) and newer: RTX 20/30/40/50, T4, A100, H100. Host driver >= 580.
+- **`cuda12`**: NVIDIA, CUDA 12.8.1. Pascal (sm61) and newer: GTX 10xx, V100 and everything in "cuda". Host driver >= 570. Use this for old cards.
+- **`rocm`**: AMD, ROCm 7.2.1. gfx908, gfx90a, gfx942, gfx1030 (RX 6800/6900), gfx1100-1102 (RX 7000), gfx1150/1151, gfx1200/1201 (RX 9000). Large image (~23 GB local, ~7.8 GB download).
+- **`vulkan`**: Any Vulkan GPU: AMD (RADV), Intel (ANV, e.g. Arc), NVIDIA. Fedora 45 base with Mesa 26.2 (small: ~0.4 GB download). Note: Mesa 26.0.8 (Ubuntu 26.04) halves Intel Arc decode speed, that is why this image is Fedora based.
 
 All images: GGML_BACKEND_DL with all CPU variants (the best CPU code is
 picked at start), server listens on 0.0.0.0:8080 inside the container,
 healthcheck on /health.
 
-GOALS
+## Goals
+
 - Faster prompt processing (prefill).
 - Faster token generation.
 - Token generation speed should drop as little as possible with a large
   context window (64k-100k+ tokens).
 - bge-m3 embedding model in hybrid mode (dense + sparse).
 
-BUY ME A COFFEE
+## Buy me a coffee
+
 If you like what I do and want to support my work, you can send a tip or buy a coffee:
+
 - PayPal: https://www.paypal.com/paypalme/zsoltiii23
 - Buy me a coffee: https://www.buymeacoffee.com/zsoltiii23
 
-Numbers: see the table below. Source of the numbers: llama-bench / llama-server
-runs of this fork's host builds against upstream llama.cpp master of the same
-period (docker images were checked against the host builds, see "Docker
-check").
+## Start examples
 
---------------------------------------------------------------------------------
-START EXAMPLES  (Hugging Face cache mounted read-only, -hf finds the model)
---------------------------------------------------------------------------------
+Hugging Face cache mounted read-only, -hf finds the model.
+
 If the model is not in the cache yet, drop ":ro" and "--offline" once, so it
 can be downloaded; or mount any directory that holds the Hugging Face cache.
 
+```bash
 # NVIDIA, CUDA 13  (needs the NVIDIA container toolkit; Pascal: use cuda12-latest)
 docker run --rm --gpus all -v $HOME/.cache/huggingface:/root/.cache/huggingface:ro \
   -p 127.0.0.1:8080:8080 zsoltiii23/llama.cpp:cuda-latest \
@@ -100,136 +92,154 @@ docker run --rm --gpus all --entrypoint /app/llama-server zsoltiii23/llama.cpp:c
 # talk to the server
 curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"Say pong"}],"max_tokens":16}'
+```
 
-Several GPUs in one host: add -dev <name> (see --list-devices), e.g. -dev CUDA1
-or -dev Vulkan1. NVIDIA GPUs plugged in after the Docker daemon started may
-need: --runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all  instead of --gpus all.
-Stop a server on an external GPU with "docker stop" (SIGTERM), never kill it.
+Several GPUs in one host: add `-dev <name>` (see `--list-devices`), e.g. `-dev CUDA1`
+or `-dev Vulkan1`. NVIDIA GPUs plugged in after the Docker daemon started may
+need: `--runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all`  instead of `--gpus all`.
+Stop a server on an external GPU with "`docker stop`" (SIGTERM), never kill it.
 
---------------------------------------------------------------------------------
-SPEED RESULTS  (tokens/s; pp = prompt processing / prefill, tg = generation)
---------------------------------------------------------------------------------
+## Speed results
+
+Tokens/s; pp = prompt processing / prefill, tg = generation.
+
+Source of the numbers: llama-bench / llama-server runs of this fork's host builds against upstream llama.cpp master of the same period (docker images were checked against the host builds, see "Docker check").
+
 "upstream" = ggml-org llama.cpp master at the time of the measurement,
 "fork" = this repository (the images are built from it). Same machine, same
 model, same flags per row. A laptop (i7-11850H) with eGPUs on Thunderbolt, so
 absolute numbers are a bit lower than on a desktop PCIe slot.
 Numbers are from different dates/rounds; compare only within a row.
 
-NVIDIA RTX 3090 (24 GB)  model Qwen3.8-27B UD-IQ4_XS, iq4_nl KV, llama-bench
-  generation tg128 at context depth 0 / 16k / 64k
-                                   0       16k      64k
-  upstream CUDA (q4_0 KV)         46.9     42.0     31.8
-  fork CUDA                       47.5     45.9     42.5     (+34 % at 64k)
-  upstream Vulkan                 36.7     34.3     28.9
-  fork Vulkan                     38.2     36.1     31.9     (+10 % at 64k)
-  server, 115k-token prompt + 2000 tokens, MTP speculative decoding, tg:
-  upstream CUDA 33.8 (no MTP 24.9)  ->  fork CUDA 48.5 (+43 % / +95 %)
-  upstream Vulkan (no MTP) 24.4     ->  fork Vulkan 36.1 with MTP (+48 %)
+**NVIDIA RTX 3090 (24 GB)  model Qwen3.8-27B UD-IQ4_XS, iq4_nl KV, llama-bench**
 
-NVIDIA RTX 2080 Ti (11 GB, Turing)  Qwen3.5-9B UD-Q4_K_XL, MTP, q8_0 KV, server tg
-  (story prompt / 20k-token wiki prompt)
-  upstream CUDA, no MTP            74.7 / 65.5
-  upstream CUDA, MTP                19.3 / 16.6  (only 29/34 layers fit the GPU)
-  fork CUDA, MTP                    97 / 84      (+30 % / +28 % over upstream no MTP)
-  fork Vulkan, MTP                  79 / 73
+```text
+generation tg128 at context depth 0 / 16k / 64k
+                                 0       16k      64k
+upstream CUDA (q4_0 KV)         46.9     42.0     31.8
+fork CUDA                       47.5     45.9     42.5     (+34 % at 64k)
+upstream Vulkan                 36.7     34.3     28.9
+fork Vulkan                     38.2     36.1     31.9     (+10 % at 64k)
+server, 115k-token prompt + 2000 tokens, MTP speculative decoding, tg:
+upstream CUDA 33.8 (no MTP 24.9)  ->  fork CUDA 48.5 (+43 % / +95 %)
+upstream Vulkan (no MTP) 24.4     ->  fork Vulkan 36.1 with MTP (+48 %)
+```
 
-NVIDIA GTX 1080 Ti (Pascal)  CUDA, Qwen3.5-9B, q8_0 KV, llama-bench
-  pp512 980 (upstream) / 966 (fork), tg128 41.0 / 41.0: plain decode and
-  prefill are on par, no speedup here. The fork fixed a Vulkan flash
-  attention GPU fault on Pascal (also present in unmodified llama.cpp).
-  Use the cuda12 image (sm61); not tested in a container yet.
+**NVIDIA RTX 2080 Ti (11 GB, Turing)  Qwen3.5-9B UD-Q4_K_XL, MTP, q8_0 KV, server tg**
 
-AMD RX 6900 XT (16 GB, RDNA2, gfx1030)  q8_0 KV, FA on, llama-bench pp512 / tg128
-  model / depth             upstream Vulkan   fork Vulkan   upstream ROCm     fork ROCm
-  Qwen3.5-9B   0            1502 / 57.4      1674 / 57.3   1541 / 62.9 (*)   1621 / 63.1
-  Qwen3.5-9B   8192         1087 / 55.7      1500 / 55.1    940 / 53.0 (*)   1465 / 60.9
-  Qwen3-14B    8192          587 / 39.1       757 / 39.6    156 / 21.1 (*)    676 / 33.5
-  gpt-oss-20b  0            2433 / 117.4     2780 / 117.4  3011 / 114.5      3027 / 118.2
-  gpt-oss-20b  8192         1628 / 111.2     2137 / 110.8  2149 / 104.8      2140 / 107.8
-  Qwen3.8-27B iq4_nl 32k     248 / 22.7       326 / 22.1      1.3 / 1.0       415 / 23.3
-  (*) upstream ROCm aborts in flash attention on gfx1030, so its column is
-      flash attention OFF with f16 KV; fork ROCm runs flash attention.
-  Prefill at 8k context: fork Vulkan +22..38 % vs upstream Vulkan,
-  fork ROCm 1.5x..4.3x vs upstream ROCm (no FA). Later rounds added
-  a further +4..6 % prefill (q4_K/q5_K MMQ) and +27 % Q2_K prefill on ROCm.
+```text
+(story prompt / 20k-token wiki prompt)
+upstream CUDA, no MTP            74.7 / 65.5
+upstream CUDA, MTP                19.3 / 16.6  (only 29/34 layers fit the GPU)
+fork CUDA, MTP                    97 / 84      (+30 % / +28 % over upstream no MTP)
+fork Vulkan, MTP                  79 / 73
+```
 
-Intel Arc Pro B50 (16 GB, Xe2, Mesa ANV)  Qwen3.5-9B UD-Q4_K_XL, MTP n=1, q8_0 KV, server
-                         brew build   fork        change
-  story pp                  238         294         +24 %
-  story tg                  27.6        33.5        +21 %
-  20k wiki pp               376         598         +59 %
-  20k wiki tg               19.6        27.2        +39 %
-  llama-bench tg64 at 0 -> 100k context depth (Vulkan, upstream vs fork):
-  Qwen3.5-9B   28.66 -> 9.40    vs  29.09 -> 15.39   (100k: +64 %)
-  gpt-oss-20b  42.84 -> 6.83    vs  43.01 -> 20.44   (100k: 3x)
-  Qwen3.8-27B   8.75 -> 3.78    vs   9.77 -> 6.31    (100k: +67 %)
+**NVIDIA GTX 1080 Ti (Pascal)  CUDA, Qwen3.5-9B, q8_0 KV, llama-bench**
 
-Docker check (images vs the same host builds, Qwen3-14B Q4_K_M, pp512 / tg128)
-  RTX 3090   cuda   3049 / 83.2   (host CUDA 3031 / 83.1)
-  RTX 3090   cuda12 3038 / 83.0
-  RTX 3090   vulkan 2746 / 80.5   (host Vulkan 2752 / 80.6)
-  Arc B50    vulkan  649 / 20.47  (host 657 / 20.53)
-  RX 6900 XT rocm   1028 / 44.8   (host 1025 / 44.8)
-  T1200 (4 GB, Qwen3.5-0.8B Q4_K_M)  cuda 1160 / 132.2, vulkan 2257 / 125.9
-The container runs at host speed. Not tested yet: cuda12 on Pascal,
-the Fedora vulkan image on AMD RADV, ROCm archs other than gfx1030.
+```text
+pp512 980 (upstream) / 966 (fork), tg128 41.0 / 41.0: plain decode and
+prefill are on par, no speedup here. The fork fixed a Vulkan flash
+attention GPU fault on Pascal (also present in unmodified llama.cpp).
+Use the cuda12 image (sm61); not tested in a container yet.
+```
 
---------------------------------------------------------------------------------
-MAGYAR
---------------------------------------------------------------------------------
+**AMD RX 6900 XT (16 GB, RDNA2, gfx1030)  q8_0 KV, FA on, llama-bench pp512 / tg128**
 
-MI EZ
+```text
+model / depth             upstream Vulkan   fork Vulkan   upstream ROCm     fork ROCm
+Qwen3.5-9B   0            1502 / 57.4      1674 / 57.3   1541 / 62.9 (*)   1621 / 63.1
+Qwen3.5-9B   8192         1087 / 55.7      1500 / 55.1    940 / 53.0 (*)   1465 / 60.9
+Qwen3-14B    8192          587 / 39.1       757 / 39.6    156 / 21.1 (*)    676 / 33.5
+gpt-oss-20b  0            2433 / 117.4     2780 / 117.4  3011 / 114.5      3027 / 118.2
+gpt-oss-20b  8192         1628 / 111.2     2137 / 110.8  2149 / 104.8      2140 / 107.8
+Qwen3.8-27B iq4_nl 32k     248 / 22.7       326 / 22.1      1.3 / 1.0       415 / 23.3
+(*) upstream ROCm aborts in flash attention on gfx1030, so its column is
+    flash attention OFF with f16 KV; fork ROCm runs flash attention.
+Prefill at 8k context: fork Vulkan +22..38 % vs upstream Vulkan,
+fork ROCm 1.5x..4.3x vs upstream ROCm (no FA). Later rounds added
+a further +4..6 % prefill (q4_K/q5_K MMQ) and +27 % Q2_K prefill on ROCm.
+```
+
+**Intel Arc Pro B50 (16 GB, Xe2, Mesa ANV)  Qwen3.5-9B UD-Q4_K_XL, MTP n=1, q8_0 KV, server**
+
+```text
+                       brew build   fork        change
+story pp                  238         294         +24 %
+story tg                  27.6        33.5        +21 %
+20k wiki pp               376         598         +59 %
+20k wiki tg               19.6        27.2        +39 %
+llama-bench tg64 at 0 -> 100k context depth (Vulkan, upstream vs fork):
+Qwen3.5-9B   28.66 -> 9.40    vs  29.09 -> 15.39   (100k: +64 %)
+gpt-oss-20b  42.84 -> 6.83    vs  43.01 -> 20.44   (100k: 3x)
+Qwen3.8-27B   8.75 -> 3.78    vs   9.77 -> 6.31    (100k: +67 %)
+```
+
+**Docker check** (images vs the same host builds, Qwen3-14B Q4_K_M, pp512 / tg128)
+
+```text
+RTX 3090   cuda   3049 / 83.2   (host CUDA 3031 / 83.1)
+RTX 3090   cuda12 3038 / 83.0
+RTX 3090   vulkan 2746 / 80.5   (host Vulkan 2752 / 80.6)
+Arc B50    vulkan  649 / 20.47  (host 657 / 20.53)
+RX 6900 XT rocm   1028 / 44.8   (host 1025 / 44.8)
+T1200 (4 GB, Qwen3.5-0.8B Q4_K_M)  cuda 1160 / 132.2, vulkan 2257 / 125.9
+```
+
+The container runs at host speed. Not tested yet: cuda12 on Pascal, the Fedora vulkan image on AMD RADV, ROCm archs other than gfx1030.
+
+# Magyar
+
+## Mi ez
+
 A llama.cpp (szerver + parancssori eszközök) egy sebességre hangolt forkból
 (branch: "speedup"), GPU backendenként külön image-ben. A llama.cpp az
 image buildje közben fordul, a taghez tartozó backendre. Minden image
 tartalmazza az llama-server (alap entrypoint), llama-cli, llama-completion,
 llama-bench, llama-quantize és llama-perplexity programokat az /app mappában.
 
-FORRÁS  GitHub: https://github.com/zsoltii/llama.cpp  (branch: speedup)
+**Forrás:** https://github.com/zsoltii/llama.cpp (branch: `speedup`)
 
-TAG-EK  zsoltiii23/llama.cpp:<backend>-<yyyyMMdd-HHmm>   rögzített build
-        zsoltiii23/llama.cpp:<backend>-latest            legújabb build
+## Tagek
 
-  cuda     NVIDIA, CUDA 13.0.2. Turing (sm75) és újabb: RTX 20/30/40/50, T4,
-           A100, H100. Gazda driver >= 580.
-  cuda12   NVIDIA, CUDA 12.8.1. Pascal (sm61) és újabb: GTX 10xx, V100 és
-           minden, ami a "cuda"-ban is megy. Gazda driver >= 570.
-           Régi kártyákhoz ezt használd.
-  rocm     AMD, ROCm 7.2.1. gfx908, gfx90a, gfx942, gfx1030 (RX 6800/6900),
-           gfx1100-1102 (RX 7000), gfx1150/1151, gfx1200/1201 (RX 9000).
-           Nagy image (~23 GB helyben, ~7,8 GB letöltés).
-  vulkan   Bármilyen Vulkan GPU: AMD (RADV), Intel (ANV, pl. Arc), NVIDIA.
-           Fedora 45 alap, Mesa 26.2 (kicsi: ~0,4 GB letöltés).
-           Megjegyzés: a Mesa 26.0.8 (Ubuntu 26.04) felezi az Intel Arc
-           generálási sebességét, ezért Fedora alapú az image.
+```text
+zsoltiii23/llama.cpp:<backend>-<yyyyMMdd-HHmm>   rögzített build
+zsoltiii23/llama.cpp:<backend>-latest            legújabb build
+```
+
+- **`cuda`**: NVIDIA, CUDA 13.0.2. Turing (sm75) és újabb: RTX 20/30/40/50, T4, A100, H100. Gazda driver >= 580.
+- **`cuda12`**: NVIDIA, CUDA 12.8.1. Pascal (sm61) és újabb: GTX 10xx, V100 és minden, ami a "cuda"-ban is megy. Gazda driver >= 570. Régi kártyákhoz ezt használd.
+- **`rocm`**: AMD, ROCm 7.2.1. gfx908, gfx90a, gfx942, gfx1030 (RX 6800/6900), gfx1100-1102 (RX 7000), gfx1150/1151, gfx1200/1201 (RX 9000). Nagy image (~23 GB helyben, ~7,8 GB letöltés).
+- **`vulkan`**: Bármilyen Vulkan GPU: AMD (RADV), Intel (ANV, pl. Arc), NVIDIA. Fedora 45 alap, Mesa 26.2 (kicsi: ~0,4 GB letöltés). Megjegyzés: a Mesa 26.0.8 (Ubuntu 26.04) felezi az Intel Arc generálási sebességét, ezért Fedora alapú az image.
 
 Minden image: GGML_BACKEND_DL az összes CPU változattal (a legjobb CPU kód
 indításkor választódik ki), a szerver a konténerben a 0.0.0.0:8080-on
 hallgat, healthcheck a /health címen.
 
-CÉLOK
+## Célok
+
 - Gyorsabb prompt feldolgozás (prefill).
 - Gyorsabb token generálás.
 - Nagy kontextus ablaknál (64k-100k+ token) a token generálás sebessége a
   lehető legkevésbé csökkenjen.
 - bge-m3 embedding modell hybrid módban (dense + sparse).
 
-FIZESS NEKEM EGY KÁVÉT
+## Fizess nekem egy kávét
+
 Ha tetszik, amit csinálok, és támogatnád a munkámat, küldhetsz borravalót, vagy fizethetsz egy kávét:
+
 - PayPal: https://www.paypal.com/paypalme/zsoltiii23
 - Buy me a coffee: https://www.buymeacoffee.com/zsoltiii23
 
-Számok: lásd lent. A számok a fork host buildjeinek llama-bench / llama-server
-mérései az upstream llama.cpp master ugyanazon időszakbeli állapotához képest
-(az image-eket a host buildekhez hasonlítottam, lásd "Docker ellenőrzés").
+## Indítási példák
 
---------------------------------------------------------------------------------
-INDÍTÁSI PÉLDÁK  (a Hugging Face cache csak olvashatóan csatolva, -hf megtalálja a modellt)
---------------------------------------------------------------------------------
+A Hugging Face cache csak olvashatóan csatolva, -hf megtalálja a modellt.
+
 Ha a modell még nincs a cache-ben, egyszer hagyd el a ":ro"-t és az
 "--offline"-t, hogy letöltődjön; vagy csatolj bármilyen mappát, ami a
 Hugging Face cache-t tartalmazza.
 
+```bash
 # NVIDIA, CUDA 13  (NVIDIA container toolkit kell; Pascal esetén cuda12-latest)
 docker run --rm --gpus all -v $HOME/.cache/huggingface:/root/.cache/huggingface:ro \
   -p 127.0.0.1:8080:8080 zsoltiii23/llama.cpp:cuda-latest \
@@ -273,77 +283,99 @@ docker run --rm --gpus all --entrypoint /app/llama-server zsoltiii23/llama.cpp:c
 # kérés a szervernek
 curl -s http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"Say pong"}],"max_tokens":16}'
+```
 
-Több GPU a gépben: add hozzá a -dev <név> kapcsolót (lásd --list-devices),
-pl. -dev CUDA1 vagy -dev Vulkan1. A Docker daemon indítása után bedugott
-NVIDIA kártyához a --gpus all helyett kellhet:
---runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all
-Külső GPU-n futó szervert "docker stop"-pal állíts le (SIGTERM), ne ölj ki.
+Több GPU a gépben: add hozzá a `-dev <név>` kapcsolót (lásd `--list-devices`),
+pl. `-dev CUDA1` vagy `-dev Vulkan1`. A Docker daemon indítása után bedugott
+NVIDIA kártyához a `--gpus all` helyett kellhet:
+`--runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all`
+Külső GPU-n futó szervert "`docker stop`"-pal állíts le (SIGTERM), ne ölj ki.
 
---------------------------------------------------------------------------------
-SEBESSÉG EREDMÉNYEK  (token/s; pp = prompt feldolgozás / prefill, tg = generálás)
---------------------------------------------------------------------------------
+## Sebesség eredmények
+
+Token/s; pp = prompt feldolgozás / prefill, tg = generálás.
+
+A számok a fork host buildjeinek llama-bench / llama-server mérései az upstream llama.cpp master ugyanazon időszakbeli állapotához képest (az image-eket a host buildekhez hasonlítottam, lásd "Docker ellenőrzés").
+
 "upstream" = a ggml-org llama.cpp master a mérés idején, "fork" = ez a
 repository (ebből épülnek az image-ek). Soronként ugyanaz a gép, modell és
 kapcsolók. Laptop (i7-11850H) Thunderbolt eGPU-kkal, ezért az abszolút
 számok kicsit alacsonyabbak, mint egy asztali PCIe foglalatban.
 A számok különböző időpontokból/körökből jönnek; csak soron belül hasonlíts.
 
-NVIDIA RTX 3090 (24 GB)  modell Qwen3.8-27B UD-IQ4_XS, iq4_nl KV, llama-bench
-  generálás tg128 kontextus mélységnél 0 / 16k / 64k
-                                   0       16k      64k
-  upstream CUDA (q4_0 KV)         46,9     42,0     31,8
-  fork CUDA                       47,5     45,9     42,5     (+34 % 64k-nál)
-  upstream Vulkan                 36,7     34,3     28,9
-  fork Vulkan                     38,2     36,1     31,9     (+10 % 64k-nál)
-  szerver, 115k tokenes prompt + 2000 token, MTP speculative decoding, tg:
-  upstream CUDA 33,8 (MTP nélkül 24,9)  ->  fork CUDA 48,5 (+43 % / +95 %)
-  upstream Vulkan (MTP nélkül) 24,4     ->  fork Vulkan 36,1 MTP-vel (+48 %)
+**NVIDIA RTX 3090 (24 GB)  modell Qwen3.8-27B UD-IQ4_XS, iq4_nl KV, llama-bench**
 
-NVIDIA RTX 2080 Ti (11 GB, Turing)  Qwen3.5-9B UD-Q4_K_XL, MTP, q8_0 KV, szerver tg
-  (történet prompt / 20k tokenes wiki prompt)
-  upstream CUDA, MTP nélkül        74,7 / 65,5
-  upstream CUDA, MTP                19,3 / 16,6  (csak 29/34 réteg fér a GPU-ra)
-  fork CUDA, MTP                    97 / 84      (+30 % / +28 % az upstream MTP nélkülihez)
-  fork Vulkan, MTP                  79 / 73
+```text
+generálás tg128 kontextus mélységnél 0 / 16k / 64k
+                                 0       16k      64k
+upstream CUDA (q4_0 KV)         46,9     42,0     31,8
+fork CUDA                       47,5     45,9     42,5     (+34 % 64k-nál)
+upstream Vulkan                 36,7     34,3     28,9
+fork Vulkan                     38,2     36,1     31,9     (+10 % 64k-nál)
+szerver, 115k tokenes prompt + 2000 token, MTP speculative decoding, tg:
+upstream CUDA 33,8 (MTP nélkül 24,9)  ->  fork CUDA 48,5 (+43 % / +95 %)
+upstream Vulkan (MTP nélkül) 24,4     ->  fork Vulkan 36,1 MTP-vel (+48 %)
+```
 
-NVIDIA GTX 1080 Ti (Pascal)  CUDA, Qwen3.5-9B, q8_0 KV, llama-bench
-  pp512 980 (upstream) / 966 (fork), tg128 41,0 / 41,0: a sima dekódolás és
-  prefill azonos, itt nincs gyorsulás. A fork kijavított egy Vulkan flash
-  attention GPU hibát Pascalon (a módosítatlan llama.cpp-ben is megvan).
-  A cuda12 image-et használd (sm61); konténerben még nem tesztelt.
+**NVIDIA RTX 2080 Ti (11 GB, Turing)  Qwen3.5-9B UD-Q4_K_XL, MTP, q8_0 KV, szerver tg**
 
-AMD RX 6900 XT (16 GB, RDNA2, gfx1030)  q8_0 KV, FA be, llama-bench pp512 / tg128
-  modell / mélység          upstream Vulkan   fork Vulkan   upstream ROCm     fork ROCm
-  Qwen3.5-9B   0            1502 / 57,4      1674 / 57,3   1541 / 62,9 (*)   1621 / 63,1
-  Qwen3.5-9B   8192         1087 / 55,7      1500 / 55,1    940 / 53,0 (*)   1465 / 60,9
-  Qwen3-14B    8192          587 / 39,1       757 / 39,6    156 / 21,1 (*)    676 / 33,5
-  gpt-oss-20b  0            2433 / 117,4     2780 / 117,4  3011 / 114,5      3027 / 118,2
-  gpt-oss-20b  8192         1628 / 111,2     2137 / 110,8  2149 / 104,8      2140 / 107,8
-  Qwen3.8-27B iq4_nl 32k     248 / 22,7       326 / 22,1      1,3 / 1,0       415 / 23,3
-  (*) az upstream ROCm gfx1030-on leáll a flash attentionben, ezért az
-      oszlopa flash attention KI, f16 KV; a fork ROCm flash attentionnel fut.
-  Prefill 8k kontextusnál: fork Vulkan +22..38 % az upstream Vulkanhoz,
-  fork ROCm 1,5x..4,3x az upstream ROCm-hoz (FA nélkül). A későbbi körök
-  további +4..6 % prefillt (q4_K/q5_K MMQ) és +27 % Q2_K prefillt hoztak ROCm-on.
+```text
+(történet prompt / 20k tokenes wiki prompt)
+upstream CUDA, MTP nélkül        74,7 / 65,5
+upstream CUDA, MTP                19,3 / 16,6  (csak 29/34 réteg fér a GPU-ra)
+fork CUDA, MTP                    97 / 84      (+30 % / +28 % az upstream MTP nélkülihez)
+fork Vulkan, MTP                  79 / 73
+```
 
-Intel Arc Pro B50 (16 GB, Xe2, Mesa ANV)  Qwen3.5-9B UD-Q4_K_XL, MTP n=1, q8_0 KV, szerver
-                         brew build   fork        változás
-  történet pp               238         294         +24 %
-  történet tg               27,6        33,5        +21 %
-  20k wiki pp               376         598         +59 %
-  20k wiki tg               19,6        27,2        +39 %
-  llama-bench tg64 0 -> 100k kontextus mélységnél (Vulkan, upstream vs fork):
-  Qwen3.5-9B   28,66 -> 9,40    vs  29,09 -> 15,39   (100k: +64 %)
-  gpt-oss-20b  42,84 -> 6,83    vs  43,01 -> 20,44   (100k: 3x)
-  Qwen3.8-27B   8,75 -> 3,78    vs   9,77 -> 6,31    (100k: +67 %)
+**NVIDIA GTX 1080 Ti (Pascal)  CUDA, Qwen3.5-9B, q8_0 KV, llama-bench**
 
-Docker ellenőrzés (az image-ek ugyanazokhoz a host buildekhez képest, Qwen3-14B Q4_K_M, pp512 / tg128)
-  RTX 3090   cuda   3049 / 83,2   (host CUDA 3031 / 83,1)
-  RTX 3090   cuda12 3038 / 83,0
-  RTX 3090   vulkan 2746 / 80,5   (host Vulkan 2752 / 80,6)
-  Arc B50    vulkan  649 / 20,47  (host 657 / 20,53)
-  RX 6900 XT rocm   1028 / 44,8   (host 1025 / 44,8)
-  T1200 (4 GB, Qwen3.5-0.8B Q4_K_M)  cuda 1160 / 132,2, vulkan 2257 / 125,9
-A konténer host sebességgel fut. Még nem tesztelt: cuda12 Pascalon, a Fedora
-vulkan image AMD RADV-n, a gfx1030-on kívüli ROCm architektúrák.
+```text
+pp512 980 (upstream) / 966 (fork), tg128 41,0 / 41,0: a sima dekódolás és
+prefill azonos, itt nincs gyorsulás. A fork kijavított egy Vulkan flash
+attention GPU hibát Pascalon (a módosítatlan llama.cpp-ben is megvan).
+A cuda12 image-et használd (sm61); konténerben még nem tesztelt.
+```
+
+**AMD RX 6900 XT (16 GB, RDNA2, gfx1030)  q8_0 KV, FA be, llama-bench pp512 / tg128**
+
+```text
+modell / mélység          upstream Vulkan   fork Vulkan   upstream ROCm     fork ROCm
+Qwen3.5-9B   0            1502 / 57,4      1674 / 57,3   1541 / 62,9 (*)   1621 / 63,1
+Qwen3.5-9B   8192         1087 / 55,7      1500 / 55,1    940 / 53,0 (*)   1465 / 60,9
+Qwen3-14B    8192          587 / 39,1       757 / 39,6    156 / 21,1 (*)    676 / 33,5
+gpt-oss-20b  0            2433 / 117,4     2780 / 117,4  3011 / 114,5      3027 / 118,2
+gpt-oss-20b  8192         1628 / 111,2     2137 / 110,8  2149 / 104,8      2140 / 107,8
+Qwen3.8-27B iq4_nl 32k     248 / 22,7       326 / 22,1      1,3 / 1,0       415 / 23,3
+(*) az upstream ROCm gfx1030-on leáll a flash attentionben, ezért az
+    oszlopa flash attention KI, f16 KV; a fork ROCm flash attentionnel fut.
+Prefill 8k kontextusnál: fork Vulkan +22..38 % az upstream Vulkanhoz,
+fork ROCm 1,5x..4,3x az upstream ROCm-hoz (FA nélkül). A későbbi körök
+további +4..6 % prefillt (q4_K/q5_K MMQ) és +27 % Q2_K prefillt hoztak ROCm-on.
+```
+
+**Intel Arc Pro B50 (16 GB, Xe2, Mesa ANV)  Qwen3.5-9B UD-Q4_K_XL, MTP n=1, q8_0 KV, szerver**
+
+```text
+                       brew build   fork        változás
+történet pp               238         294         +24 %
+történet tg               27,6        33,5        +21 %
+20k wiki pp               376         598         +59 %
+20k wiki tg               19,6        27,2        +39 %
+llama-bench tg64 0 -> 100k kontextus mélységnél (Vulkan, upstream vs fork):
+Qwen3.5-9B   28,66 -> 9,40    vs  29,09 -> 15,39   (100k: +64 %)
+gpt-oss-20b  42,84 -> 6,83    vs  43,01 -> 20,44   (100k: 3x)
+Qwen3.8-27B   8,75 -> 3,78    vs   9,77 -> 6,31    (100k: +67 %)
+```
+
+**Docker ellenőrzés** (az image-ek ugyanazokhoz a host buildekhez képest, Qwen3-14B Q4_K_M, pp512 / tg128)
+
+```text
+RTX 3090   cuda   3049 / 83,2   (host CUDA 3031 / 83,1)
+RTX 3090   cuda12 3038 / 83,0
+RTX 3090   vulkan 2746 / 80,5   (host Vulkan 2752 / 80,6)
+Arc B50    vulkan  649 / 20,47  (host 657 / 20,53)
+RX 6900 XT rocm   1028 / 44,8   (host 1025 / 44,8)
+T1200 (4 GB, Qwen3.5-0.8B Q4_K_M)  cuda 1160 / 132,2, vulkan 2257 / 125,9
+```
+
+A konténer host sebességgel fut. Még nem tesztelt: cuda12 Pascalon, a Fedora vulkan image AMD RADV-n, a gfx1030-on kívüli ROCm architektúrák.
