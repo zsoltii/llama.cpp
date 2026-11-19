@@ -1,6 +1,6 @@
 # llama.cpp Docker images (CUDA, ROCm, Vulkan)
 
-Images: `zsoltiii23/llama.cpp:<backend>-<yyyyMMdd-HHmm>` and `zsoltiii23/llama.cpp:<backend>-latest`, backend = `cuda`, `rocm`, `vulkan`.
+Images: `zsoltiii23/llama.cpp:<backend>-<yyyyMMdd-HHmm>` and `zsoltiii23/llama.cpp:<backend>-latest`, backend = `cuda` (CUDA 13.0.2, Turing sm75 and newer, host driver >= 580), `cuda12` (CUDA 12.8.1, Pascal sm61 and newer, driver >= 570), `rocm`, `vulkan` (Fedora 45, Mesa 26.2).
 Each image has `llama-server` (default entrypoint) plus `llama-bench`, `llama-cli`, `llama-completion`, `llama-quantize`, `llama-perplexity`.
 Plan and decisions: `docs-dev/llama-server-perf/plan-docker-images.md`.
 
@@ -25,7 +25,7 @@ Note: a GPU hot-plugged after the Docker daemon started may be missing with `--g
 Every command is self-contained (no shell variables to set first); the model is resolved with `-hf` from the cache, `--offline` forbids network access.
 
 ```bash
-# CUDA (NVIDIA container toolkit)
+# CUDA 13 (NVIDIA container toolkit; use zsoltiii23/llama.cpp:cuda12-latest for Pascal such as a GTX 1080 Ti or an older driver)
 docker run --rm --gpus all -v $HOME/.cache/huggingface:/root/.cache/huggingface:ro -p 127.0.0.1:8080:8080 \
   zsoltiii23/llama.cpp:cuda-latest -hf unsloth/Qwen3-14B-GGUF:Q4_K_M --offline -ngl 99 -fa on
 
@@ -60,3 +60,6 @@ IMAGE_STAMP=latest docker compose --profile cuda down
 
 Notes: with several GPUs in the host add `-dev <name>` (see `--list-devices`). A server on the eGPU should be stopped with `docker stop` (SIGTERM), not killed.
 The CUDA arch list is explicit (`CUDA_DOCKER_ARCH`, see `compose.yaml`): the CMake default has PTX only for sm61/75, which JIT-compiles at every container start (64 s on a T1200).
+
+CUDA 13.0.2 is pinned because the container needs a host driver at least as new as the toolkit: 13.1+ images require driver >= 590
+(`NVIDIA_REQUIRE_CUDA`); the host has 580. Newer 13.x toolkits could run through CUDA minor-version compatibility with `NVIDIA_DISABLE_REQUIRE=true`, untested.

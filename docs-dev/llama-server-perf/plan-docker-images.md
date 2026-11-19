@@ -144,3 +144,20 @@ Decision (user): Fedora base for the Vulkan image (`docker.io/fedora:45`, `FEDOR
 | T1200 (NVIDIA ICD), Qwen3.5-0.8B Q4_K_M | 2257 | 125.9 | PASS |
 
 The 6900 XT (RADV) was not connected for this rebuild; on the Ubuntu image it matched the host, re-test it when it is in again.
+
+## CUDA split (2026-11-19): `cuda` = CUDA 13, `cuda12` = CUDA 12
+
+User request: two CUDA images. `cuda-<stamp>` is built on `nvidia/cuda:13.0.2` (arch `75;80-virtual;86-real;89-real;90-virtual;120a-real`; CUDA 13 dropped Pascal/Volta), `cuda12-<stamp>` on 12.8.1 (the image built the day before, retagged, arch list as before incl. real 61 and 75). 13.0.2 and not 13.1/13.2, because those images demand a host driver >= 590 and the host has 580.196.07 (CUDA 13.0 level); newer toolkits might run through minor-version compatibility with `NVIDIA_DISABLE_REQUIRE=true`, not tested.
+
+Tests (Qwen3-14B Q4_K_M, pp512 / tg128, `llama-bench -fa 1 -r 3`, quiet machine):
+
+| Image | GPU | Container | Host build |
+|---|---|---|---|
+| `cuda-20261119-0129` (CUDA 13.0.2, 3.51 GB) | RTX 3090 | 3049 / 83.2 | 3031 / 83.1 (build-cuda) |
+| `cuda12-20261118-2235` (CUDA 12.8.1, 4.45 GB) | RTX 3090 | 3038 / 83.0 | 3031 / 83.1 |
+| `vulkan-20261119-0001` (Fedora 45) | RTX 3090 | 2746 / 80.5 | 2752 / 80.6 (build-vk) |
+| `cuda-20261119-0129` | T1200, Qwen3.5-0.8B | 1160 / 132.2 | |
+
+Findings: (1) with the eGPU 3090 plugged in after the Docker daemon started, `--gpus all` only exposed the T1200 and `--gpus device=1` exposed no Vulkan device; `--runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all` exposes both, so `build-images.sh test` uses that. (2) A first Vulkan test PASSED although the 3090 was invisible (the bench ran on the CPU, 28 / 1.3 t/s): the test now fails when the container lists no GPU or the bench prints no result. (3) Measurements taken while a CUDA build is running are not comparable (container Vulkan 2521 / 59 and host 2088 / 45.7 under load, 2746 / 80.5 and 2752 / 80.6 when quiet). (4) In the container the 3090 is CUDA0 and the T1200 CUDA1 (host and container agree).
+
+Status: all four images pass on the hardware that was available (T1200, 3090, B50, 6900 XT earlier); not tested: Pascal on `cuda12` (1080 Ti), Vulkan RADV with the Fedora image, ROCm other than gfx1030. Nothing is pushed.

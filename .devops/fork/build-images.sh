@@ -72,7 +72,9 @@ test)
         if [ -n "${DEVICE:-}" ] && ! echo "$devs" | grep -qE "^ +$DEVICE:"; then
             echo "FAIL: device $DEVICE not in the list"; echo "== $b: FAIL"; exit 1
         fi
-        "${run[@]}" --rm --entrypoint /app/llama-bench "$img" -hf "$model" --offline -p 512 -n 128 -ngl "$ngl" -fa 1 -r 3 $dev 2>&1 | tail -6
+        bench=$("${run[@]}" --rm --entrypoint /app/llama-bench "$img" -hf "$model" --offline -p 512 -n 128 -ngl "$ngl" -fa 1 -r 3 $dev 2>&1 || true)
+        echo "$bench" | tail -6
+        echo "$bench" | grep -q 'tg128' || { echo "FAIL: llama-bench produced no result"; fail=1; }
         name=llama-test-$b-$$
         "${run[@]}" -d --name "$name" -p 127.0.0.1:18080:8080 "$img" -hf "$model" --offline -ngl "$ngl" -fa on -c 2048 $dev >/dev/null
         ok=0; for i in $(seq 1 150); do
