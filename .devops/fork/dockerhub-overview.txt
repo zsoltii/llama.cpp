@@ -38,6 +38,12 @@ GOALS
 - Token generation speed should drop as little as possible with a large
   context window (64k-100k+ tokens).
 - bge-m3 embedding model in hybrid mode (dense + sparse).
+
+BUY ME A COFFEE
+If you like what I do and want to support my work, you can send a tip or buy a coffee:
+- PayPal: https://www.paypal.com/paypalme/zsoltiii23
+- Buy me a coffee: https://www.buymeacoffee.com/zsoltiii23
+
 Numbers: see the table below. Source of the numbers: llama-bench / llama-server
 runs of this fork's host builds against upstream llama.cpp master of the same
 period (docker images were checked against the host builds, see "Docker
@@ -166,12 +172,6 @@ Docker check (images vs the same host builds, Qwen3-14B Q4_K_M, pp512 / tg128)
 The container runs at host speed. Not tested yet: cuda12 on Pascal,
 the Fedora vulkan image on AMD RADV, ROCm archs other than gfx1030.
 
-<h1>Buy me a coffee</h1>
-
-If you like what I do and want to support my work, you can send a tip or buy a coffee:
-- <a href="https://www.paypal.com/paypalme/zsoltiii23">PayPal</a>
-- <a href="https://www.buymeacoffee.com/zsoltiii23">Buy me a coffee</a>
-
 --------------------------------------------------------------------------------
 MAGYAR
 --------------------------------------------------------------------------------
@@ -209,6 +209,12 @@ CÉLOK
 - Nagy kontextus ablaknál (64k-100k+ token) a token generálás sebessége a
   lehető legkevésbé csökkenjen.
 - bge-m3 embedding modell hybrid módban (dense + sparse).
+
+FIZESS NEKEM EGY KÁVÉT
+Ha tetszik, amit csinálok, és támogatnád a munkámat, küldhetsz borravalót, vagy fizethetsz egy kávét:
+- PayPal: https://www.paypal.com/paypalme/zsoltiii23
+- Buy me a coffee: https://www.buymeacoffee.com/zsoltiii23
+
 Számok: lásd lent. A számok a fork host buildjeinek llama-bench / llama-server
 mérései az upstream llama.cpp master ugyanazon időszakbeli állapotához képest
 (az image-eket a host buildekhez hasonlítottam, lásd "Docker ellenőrzés").
@@ -337,9 +343,3 @@ Docker ellenőrzés (az image-ek ugyanazokhoz a host buildekhez képest, Qwen3-1
   T1200 (4 GB, Qwen3.5-0.8B Q4_K_M)  cuda 1160 / 132,2, vulkan 2257 / 125,9
 A konténer host sebességgel fut. Még nem tesztelt: cuda12 Pascalon, a Fedora
 vulkan image AMD RADV-n, a gfx1030-on kívüli ROCm architektúrák.
-
-<h1>Fizess nekem egy kávét</h1>
-
-Ha tetszik, amit csinálok, és támogatnád a munkámat, küldhetsz borravalót, vagy fizethetsz egy kávét:
-- <a href="https://www.paypal.com/paypalme/zsoltiii23">PayPal</a>
-- <a href="https://www.buymeacoffee.com/zsoltiii23">Buy me a coffee</a>
