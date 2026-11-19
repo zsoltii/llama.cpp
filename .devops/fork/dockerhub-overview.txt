@@ -13,6 +13,8 @@ the image build, for the backend named in the tag. Each image contains
 llama-server (default entrypoint), llama-cli, llama-completion, llama-bench,
 llama-quantize and llama-perplexity in /app.
 
+SOURCE  GitHub: https://github.com/zsoltii/llama.cpp  (branch: speedup)
+
 TAGS   zsoltiii23/llama.cpp:<backend>-<yyyyMMdd-HHmm>   fixed build
        zsoltiii23/llama.cpp:<backend>-latest            newest build
 
@@ -182,6 +184,8 @@ A llama.cpp (szerver + parancssori eszközök) egy sebességre hangolt forkból
 image buildje közben fordul, a taghez tartozó backendre. Minden image
 tartalmazza az llama-server (alap entrypoint), llama-cli, llama-completion,
 llama-bench, llama-quantize és llama-perplexity programokat az /app mappában.
+
+FORRÁS  GitHub: https://github.com/zsoltii/llama.cpp  (branch: speedup)
 
 TAG-EK  zsoltiii23/llama.cpp:<backend>-<yyyyMMdd-HHmm>   rögzített build
         zsoltiii23/llama.cpp:<backend>-latest            legújabb build
