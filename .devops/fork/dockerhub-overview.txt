@@ -32,15 +32,12 @@ All images: GGML_BACKEND_DL with all CPU variants (the best CPU code is
 picked at start), server listens on 0.0.0.0:8080 inside the container,
 healthcheck on /health.
 
-WHAT IS FASTER THAN UPSTREAM (short)
-- Flash attention for quantized KV caches (iq4_nl, q4_x, q5_x, q8_0) on CUDA,
-  ROCm and Vulkan; decode at long context (64k-100k+) loses far less speed.
-- GQA aware decode kernels (K/V read once for several query heads), faster
-  MTP / speculative verify step, faster prefill on Vulkan and ROCm.
-- Intel Arc (Xe2): decode and prefill attention kernels, small-BAR eGPU fix,
-  mat-vec lookup tables.
-- ROCm RDNA2: flash attention works on gfx1030 (upstream master aborted in
-  FA there when measured).
+GOALS
+- Faster prompt processing (prefill).
+- Faster token generation.
+- Token generation speed should drop as little as possible with a large
+  context window (64k-100k+ tokens).
+- bge-m3 embedding model in hybrid mode (dense + sparse).
 Numbers: see the table below. Source of the numbers: llama-bench / llama-server
 runs of this fork's host builds against upstream llama.cpp master of the same
 period (docker images were checked against the host builds, see "Docker
@@ -200,17 +197,12 @@ Minden image: GGML_BACKEND_DL az összes CPU változattal (a legjobb CPU kód
 indításkor választódik ki), a szerver a konténerben a 0.0.0.0:8080-on
 hallgat, healthcheck a /health címen.
 
-MI GYORSABB AZ UPSTREAMNÉL (röviden)
-- Flash attention kvantált KV cache-hez (iq4_nl, q4_x, q5_x, q8_0) CUDA-n,
-  ROCm-on és Vulkan-on; hosszú kontextusnál (64k-100k+) a generálás sokkal
-  kevesebbet lassul.
-- GQA-t figyelembe vevő dekódoló kernelek (a K/V-t egyszer olvassa több
-  query fejhez), gyorsabb MTP / speculative verify lépés, gyorsabb prefill
-  Vulkan-on és ROCm-on.
-- Intel Arc (Xe2): dekódoló és prefill attention kernelek, kis BAR-os eGPU
-  javítás, mat-vec lookup táblák.
-- ROCm RDNA2: a flash attention működik gfx1030-on (az upstream master a
-  mérés idején FA-ban leállt).
+CÉLOK
+- Gyorsabb prompt feldolgozás (prefill).
+- Gyorsabb token generálás.
+- Nagy kontextus ablaknál (64k-100k+ token) a token generálás sebessége a
+  lehető legkevésbé csökkenjen.
+- bge-m3 embedding modell hybrid módban (dense + sparse).
 Számok: lásd lent. A számok a fork host buildjeinek llama-bench / llama-server
 mérései az upstream llama.cpp master ugyanazon időszakbeli állapotához képest
 (az image-eket a host buildekhez hasonlítottam, lásd "Docker ellenőrzés").
