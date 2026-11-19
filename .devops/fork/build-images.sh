@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # build-images.sh build [cuda|cuda12|rocm|vulkan ...]   build the images (default: all three), one at a time
 # build-images.sh test <cuda|cuda12|rocm|vulkan|vulkan-nvidia> [user/repo[:quant]]   level 0 (no GPU), and level 1 with a model from the host HF cache (-hf --offline)
-# build-images.sh push [cuda|cuda12|rocm|vulkan ...]    push the images of the last build and their -latest tags (only after the tests passed)
+# build-images.sh push [cuda|cuda12|rocm|vulkan ...]    push the stamped tag behind each <backend>-latest and the -latest tag (only after the tests passed)
 # GPUS=<index|uuid|all> is NVIDIA_VISIBLE_DEVICES (NVIDIA images run with --runtime nvidia; --gpus device=N does not expose an eGPU to Vulkan); DEVICE=<name> is the -dev of llama.cpp inside the container
 # every build also tags <backend>-latest; IMAGE_STAMP=latest build-images.sh test <backend> ... tests that tag
 set -euo pipefail
@@ -92,9 +92,17 @@ test)
     [ $fail = 0 ] && echo "== $b: PASS" || { echo "== $b: FAIL"; exit 1; }
     ;;
 push)
-    stamp=$(cat "$STATE/last-stamp")
     backends=("$@"); [ ${#backends[@]} -gt 0 ] || backends=(cuda cuda12 vulkan rocm)
-    for b in "${backends[@]}"; do docker push "$REPO:$b-$stamp"; docker push "$REPO:$b-latest"; done
+    for b in "${backends[@]}"; do
+        # the stamped tag is the one that points to the same image as <backend>-latest (backends are built at different times)
+        id=$(docker image inspect -f '{{.Id}}' "$REPO:$b-latest")
+        stamp=
+        for t in $(docker images "$REPO" --format '{{.Tag}}' | grep -E "^$b-[0-9]{8}-[0-9]{4}$"); do
+            [ "$(docker image inspect -f '{{.Id}}' "$REPO:$t")" = "$id" ] && stamp=$t
+        done
+        [ -n "$stamp" ] || { echo "no stamped tag for $b-latest"; exit 1; }
+        docker push "$REPO:$stamp"; docker push "$REPO:$b-latest"
+    done
     ;;
 *) echo "unknown command $cmd"; exit 2 ;;
 esac
