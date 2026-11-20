@@ -1532,6 +1532,16 @@ vk_fa_tuning_params get_fa_tuning_params(const vk_device& device, uint32_t hsk, 
         }
     }
 
+    // Intel Xe2, decode/verify (GQA heads only, n_rows <= 4): coopmat1 uses a 16-row tile for 4 rows. For these
+    // quantized K types the scalar shader is faster. Arc Pro B50, kv=20736, 1/2/3 tokens, us:
+    // q4_1 682/1278/1846 -> 537/909/1293, q5_1 773/1466/2104 -> 652/1200/1847, q4_0 711/1333/1937 -> 680/1133/1557.
+    // f16, q8_0, q5_0 and iq4_nl stay on coopmat1 (f16 is the same on both, the others are 10-20% slower on scalar).
+    if (path == FA_COOPMAT1 && n_rows <= 4 && device->vendor_id == VK_VENDOR_ID_INTEL &&
+            device->architecture == vk_device_architecture::INTEL_XE2 &&
+            (k_type == GGML_TYPE_Q4_0 || k_type == GGML_TYPE_Q4_1 || k_type == GGML_TYPE_Q5_1)) {
+        path = FA_SCALAR;
+    }
+
     // scalar is faster than coopmat when N==1
     if ((n_rows == 1 || ggml_vk_fa_nvidia_decode_256(device, hsk, hsv, n_rows)) && (path == FA_COOPMAT1 || path == FA_COOPMAT2)) {
         path = FA_SCALAR;
@@ -9694,6 +9704,16 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
         }
     }
 
+    // Intel Xe2 (Arc Pro B50, decode/verify with kv=20736): the grid of a few rows is tiny and a long KV split into only
+    // ~2 workgroups per core leaves the GPU latency-bound: 16 per core (32 for coopmat1) is 2-3x faster, with splits of at
+    // least 128 keys. e.g. q8_0 1/2/3 tokens 731/1361/2021 -> 664/1199/1789 us against 16 per core and 256 keys.
+    // Decode/verify only: a prefill grid is large enough, and more splits only add reduce work (MLA q8_0 prefill +5%).
+    const bool fa_xe2 = ctx->device->vendor_id == VK_VENDOR_ID_INTEL && ctx->device->architecture == INTEL_XE2 && N <= 4;
+    if (fa_xe2) {
+        fa_wg_per_core = tuning_params.path == FA_COOPMAT1 ? 32u : 16u;
+    }
+    const uint32_t fa_min_kv_per_split = 128u;
+
     if (!xe_fa_opt) {
         GGML_ASSERT(Br == pipeline->wg_denoms[0]);
     }
@@ -9727,6 +9747,14 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
         uint32_t total_wgs_no_split = Tr * workgroups_y * workgroups_z;
         if (total_wgs_no_split < shader_core_count * fa_wg_per_core) {
             split_k = shader_core_count * fa_wg_per_core / total_wgs_no_split;
+        }
+    }
+
+    if (fa_xe2 && !use_sparse) {
+        const uint32_t base_wgs = (gqa_ratio > 1 ? workgroups_x : Tr) * workgroups_y * workgroups_z;
+        if (base_wgs > 0 && base_wgs < shader_core_count * fa_wg_per_core) {
+            const uint32_t split_k_wide = std::min(shader_core_count * fa_wg_per_core / base_wgs, KV / fa_min_kv_per_split);
+            split_k = std::max(split_k, split_k_wide);
         }
     }
 
