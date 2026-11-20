@@ -1206,6 +1206,13 @@ void ggml_vk_wait_events(vk_context& ctx, std::vector<vk::Event>&& events) {
     );
 }
 
+// NVIDIA with fp16 (Turing and newer, also TU117 without coopmat), decode/verify with head size 256 and 2-8 rows (GQA
+// heads): the scalar shader with one row group of n_rows rows beats coopmat1/coopmat2 tiles of 16-32 rows. Pascal (no
+// fp16, fp32 registers) is not covered.
+static bool ggml_vk_fa_nvidia_decode_256(const vk_device& device, uint32_t hsk, uint32_t hsv, uint32_t n_rows) {
+    return device->vendor_id == VK_VENDOR_ID_NVIDIA && device->fp16 && hsk == 256 && hsv == 256 && n_rows >= 2 && n_rows <= 8;
+}
+
 static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device, uint32_t hsk, uint32_t hsv, uint32_t n_rows, uint32_t n_kv, ggml_type k_type, ggml_type v_type, bool f32acc) {
 
     vk_fa_tuning_params result{};
@@ -1285,6 +1292,24 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device, 
             // Here low-batch FA with large head size is affected.
             // n_rows < 4 switch because workgroup size switches from 128 to 256 there.
             result.limit_occupancy_shmem = (n_rows < 4 ? 14 : 26) * 1024 / 4 / 4;
+        }
+    }
+
+    // NVIDIA decode with head size 256 (the GQA heads of one KV head as rows): one row group of
+    // 128 threads with exactly n_rows rows and 16-key blocks. kv 33280 gqa 6, f16 / q8_0 / q4_0 / iq4_nl, us:
+    // RTX 3090 (coopmat2) 228 / 252 / 241 / 268 -> 180 / 138 / 135 / 175, T1200 (scalar) 1336 / 2081 / 1703 / 2744 ->
+    // 1219 / 1102 / 1061 / 1267
+    if (ggml_vk_fa_nvidia_decode_256(device, hsk, hsv, n_rows)) {
+        vk_fa_tuning_params tuned = result;
+        tuned.block_rows     = n_rows;
+        tuned.block_cols     = 16;
+        tuned.row_split      = 1;
+        tuned.workgroup_size = 128;
+        tuned.d_split        = 16;
+        tuned.shmem_staging  = 0;
+        tuned.limit_occupancy_shmem = 0;
+        if (ggml_vk_flash_attn_scalar_shmem_support(device, tuned, hsk, hsv, f32acc, k_type, v_type)) {
+            result = tuned;
         }
     }
 
@@ -1424,7 +1449,7 @@ vk_fa_tuning_params get_fa_tuning_params(const vk_device& device, uint32_t hsk, 
     }
 
     // scalar is faster than coopmat when N==1
-    if (n_rows == 1 && (path == FA_COOPMAT1 || path == FA_COOPMAT2)) {
+    if ((n_rows == 1 || ggml_vk_fa_nvidia_decode_256(device, hsk, hsv, n_rows)) && (path == FA_COOPMAT1 || path == FA_COOPMAT2)) {
         path = FA_SCALAR;
     }
 
@@ -9318,6 +9343,11 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
     if (!xe_fa_opt) {
         GGML_ASSERT(Br == pipeline->wg_denoms[0]);
     }
+    // NVIDIA hd256 decode tile (see get_fa_tuning_params_scalar): RTX 3090 kv 33280 gqa 6 iq4_nl 195 -> 175 us with 4
+    const bool fa_nv256 = tuning_params.path == FA_SCALAR && ggml_vk_fa_nvidia_decode_256(ctx->device, HSK, HSV, Br) && Br == N;
+    if (fa_nv256) {
+        fa_wg_per_core = 4;
+    }
     const uint32_t Tr = CEIL_DIV(N, Br);
 
     // Try to use split_k when KV is large enough to be worth the overhead.
@@ -9326,19 +9356,19 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
         split_kv = (uint32_t)n_kv_max;
         const uint32_t total_blocks = CEIL_DIV((uint32_t)n_kv_max, Bc);
         const uint32_t base_wgs = (gqa_ratio > 1 ? workgroups_x : Tr) * workgroups_y * workgroups_z;
-        if (base_wgs < shader_core_count * 2) {
-            split_k = shader_core_count * 2 / base_wgs;
+        if (base_wgs < shader_core_count * fa_wg_per_core) {
+            split_k = shader_core_count * fa_wg_per_core / base_wgs;
         }
         split_k = std::max(1u, std::min(split_k, total_blocks));
         // Match the shader's per-split block count so no split is empty.
         const uint32_t per_blocks = CEIL_DIV(total_blocks, split_k);
         split_k = CEIL_DIV(total_blocks, per_blocks);
-    } else if (gqa_ratio > 1 && workgroups_x <= Br) {
-        split_k = shader_core_count * 2 / (workgroups_x * workgroups_y * workgroups_z);
+    } else if (gqa_ratio > 1 && (workgroups_x <= Br || fa_nv256)) {
+        split_k = shader_core_count * fa_wg_per_core / (workgroups_x * workgroups_y * workgroups_z);
     } else if (gqa_ratio <= 1) {
         uint32_t total_wgs_no_split = Tr * workgroups_y * workgroups_z;
-        if (total_wgs_no_split < shader_core_count * 2) {
-            split_k = shader_core_count * 2 / total_wgs_no_split;
+        if (total_wgs_no_split < shader_core_count * fa_wg_per_core) {
+            split_k = shader_core_count * fa_wg_per_core / total_wgs_no_split;
         }
     }
 
