@@ -9167,6 +9167,34 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
 
     tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, N, KV, k_type_eff, v_type_eff, f32acc, qk_ratio);
 
+    // GQA with a few tokens (e.g. MTP verify): the scalar shader can put gqa_T tokens x gqa_ratio heads into one
+    // workgroup, so the tokens share the K/V reads instead of each token reading the whole KV cache.
+    // RTX 2080 Ti, kv=20736, 2 tokens, us: f16 395 -> 219, q8_0 409 -> 305, q4_0 415 -> 245.
+    // Not used on coopmat1 paths, and not on Intel: on Arc Pro B50 the merged scalar tile is slower than separate tokens
+    // for most K types (q8_0 2 tokens 1.4 -> 3.4 ms).
+    constexpr uint32_t fa_gqa_tokens = 8;
+    // Not for q5_1 where coopmat2 would be replaced by the scalar tile: the scalar q5_1 dequantization is the most
+    // expensive of the types, and without a tuned tile the merged tile loses to coopmat2 (RTX 3090, hd256 gqa 4,
+    // kv 20736, 2 / 3 tokens, us: q5_1 292 / 508 -> 360 / 574, while q8_0 261 / 386 -> 161 / 294).
+    const bool fa_gqa_q51_cm2 = tuning_params.path == FA_COOPMAT2 && (k_type_eff == GGML_TYPE_Q5_1 || v_type_eff == GGML_TYPE_Q5_1);
+    if (gqa_ratio > 1 && neq1 > 1 && tuning_params.path != FA_COOPMAT1 && ctx->device->vendor_id != VK_VENDOR_ID_INTEL &&
+            !fa_gqa_q51_cm2 && !(mask && ggml_get_op_params_i32(dst, 4) > 0)) {
+        uint32_t gqa_T = std::min<uint32_t>(std::min<uint32_t>(neq1, fa_gqa_tokens), std::max(1u, 8u / gqa_ratio));
+        if (gqa_T > 1) {
+            // all gqa_T * gqa_ratio rows have to fit into one block of rows
+            vk_fa_tuning_params merged = get_fa_tuning_params_scalar(ctx->device, HSK, HSV, gqa_T * gqa_ratio, KV, k_type_eff, v_type_eff, f32acc);
+            gqa_T = std::min(gqa_T, merged.block_rows / gqa_ratio);
+            if (gqa_T > 1) {
+                merged = get_fa_tuning_params_scalar(ctx->device, HSK, HSV, gqa_T * gqa_ratio, KV, k_type_eff, v_type_eff, f32acc);
+            }
+            if (gqa_T > 1 && merged.block_rows >= gqa_T * gqa_ratio) {
+                N = gqa_T * gqa_ratio;
+                workgroups_x = CEIL_DIV((uint32_t) neq1, gqa_T);
+                tuning_params = merged;
+            }
+        }
+    }
+
     float scale         = 1.0f;
     float max_bias      = 0.0f;
     float logit_softcap = 0.0f;
