@@ -9311,7 +9311,7 @@ static bool ggml_vk_fa_scratch_plan(ggml_backend_vk_context * ctx, uint32_t KV, 
     return true;
 }
 
-void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask, const ggml_tensor * sinks, ggml_tensor * dst) {
+static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask, const ggml_tensor * sinks, ggml_tensor * dst, bool virtual_kv_heads) {
     VK_LOG_DEBUG("ggml_vk_flash_attn((" << q << ", name=" << q->name << ", type=" << q->type << ", ne0=" << q->ne[0] << ", ne1=" << q->ne[1] << ", ne2=" << q->ne[2] << ", ne3=" << q->ne[3] << ", nb0=" << q->nb[0] << ", nb1=" << q->nb[1] << ", nb2=" << q->nb[2] << ", nb3=" << q->nb[3];
     std::cerr << "), (" << k << ", name=" << k->name << ", type=" << k->type << ", ne0=" << k->ne[0] << ", ne1=" << k->ne[1] << ", ne2=" << k->ne[2] << ", ne3=" << k->ne[3] << ", nb0=" << k->nb[0] << ", nb1=" << k->nb[1] << ", nb2=" << k->nb[2] << ", nb3=" << k->nb[3];
     std::cerr << "), (" << v << ", name=" << v->name << ", type=" << v->type << ", ne0=" << v->ne[0] << ", ne1=" << v->ne[1] << ", ne2=" << v->ne[2] << ", ne3=" << v->ne[3] << ", nb0=" << v->nb[0] << ", nb1=" << v->nb[1] << ", nb2=" << v->nb[2] << ", nb3=" << v->nb[3];
@@ -9598,7 +9598,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
     bool xe_fa_opt = false;
     bool xe_fa_use_2phases = false;
     bool xe_fa_supported_platform = vk_dev->xe_fa_support && vk_dev->properties.deviceID != 0xFD80 && vk_dev->properties.deviceID != 0xFD81;
-    bool xe_fa_supported_usage = neq0 % 32 == 0 && nev0 % 16 == 0 && mask != nullptr && !use_sparse && max_bias == 0.0f && logit_softcap == 0.0f &&
+    bool xe_fa_supported_usage = !virtual_kv_heads && neq0 % 32 == 0 && nev0 % 16 == 0 && mask != nullptr && !use_sparse && max_bias == 0.0f && logit_softcap == 0.0f &&
                                  (use_dequant_kv ? (HSK % 8) == 0 && (HSV % 8) == 0 : tensor_aligned_with(k, 16u) && tensor_aligned_with(v, 16u));
     // the f16 scratch is a plain f16 K/V, so the Xe kernel can read it too
     bool xe_fa_supported_dtype = q->type == GGML_TYPE_F32 && k_type_eff == GGML_TYPE_F16 && v_type_eff == GGML_TYPE_F16 &&
@@ -10173,6 +10173,40 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
     if (use_mask_opt || use_sparse) {
         ctx->prealloc_y_need_sync = true;
     }
+}
+
+// MLA decode (one KV head, e.g. GLM-4.7-Flash: 20 heads, 576/512) has more heads per KV head than a block of rows holds,
+// so no GQA block formed and every head read the whole K/V cache. The heads are split into the fewest groups that fit a
+// block, and each group is a virtual KV head (stride 0) that reads the same K/V: the cache is read `groups` times instead
+// of once per head. Arc Pro B50, kv 32768, 20 heads, us: f16 3051 -> 1297, q8_0 2816 -> 1863, iq4_nl 3397 -> 1685.
+// On by default on AMD only (RX 6900 XT, GLM-4.7-Flash tg64 @ d16384: f16 50.0 -> 53.0, q8_0 41.0 -> 46.2 t/s; no effect on
+// NVIDIA). The Xe FA kernel does not take virtual heads, so on Intel Xe2 an f16 cache is 6x slower with it (kv 32768,
+// nb 1: 2.4 -> 14.4 ms) and q8_0 2x slower. GGML_VK_FA_MLA_SPLIT=1 forces it on, =0 off.
+void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask, const ggml_tensor * sinks, ggml_tensor * dst) {
+    static const int mla_split_env = [] {
+        const char * env = getenv("GGML_VK_FA_MLA_SPLIT");
+        return env ? atoi(env) : -1;
+    }();
+    const bool mla_split_on = mla_split_env > 0 || (mla_split_env < 0 && ctx->device->vendor_id == VK_VENDOR_ID_AMD);
+    if (mla_split_on && k->ne[2] == 1 && v->ne[2] == 1 && q->ne[1] <= 8 && q->ne[2] > 1 && (!mask || mask->ne[2] <= 1) &&
+            k->ne[3] == q->ne[3] && v->ne[3] == q->ne[3]) {
+        const bool f32acc = !ctx->device->fp16 || !ggml_vk_prec_allows_f16acc(ggml_prec_get_acc(dst)) || k->type == GGML_TYPE_BF16;
+        const uint32_t max_gqa = std::min(get_fa_tuning_params(ctx->device, k->ne[0], v->ne[0], 512, k->ne[1], k->type, v->type, f32acc, (uint32_t) (q->ne[2] / k->ne[2])).block_rows, 32u);
+        const uint32_t heads = (uint32_t) q->ne[2];
+        if (heads > max_gqa) {
+            for (uint32_t groups = 2; groups <= heads; ++groups) {
+                if (heads % groups == 0 && heads / groups <= max_gqa) {
+                    ggml_tensor k_virtual = *k;
+                    ggml_tensor v_virtual = *v;
+                    k_virtual.ne[2] = v_virtual.ne[2] = groups;
+                    k_virtual.nb[2] = v_virtual.nb[2] = 0;
+                    ggml_vk_flash_attn_impl(ctx, subctx, q, &k_virtual, &v_virtual, mask, sinks, dst, true);
+                    return;
+                }
+            }
+        }
+    }
+    ggml_vk_flash_attn_impl(ctx, subctx, q, k, v, mask, sinks, dst, false);
 }
 
 static vk_conv_shapes ggml_vk_conv_select_shape(ggml_backend_vk_context * ctx, uint32_t K, uint32_t NPQ) {
