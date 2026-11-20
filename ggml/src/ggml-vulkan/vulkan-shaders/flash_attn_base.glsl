@@ -30,6 +30,8 @@ const bool Q_IN_REGS       = (Flags & 32) != 0;
 // coopmat1: subgroups own Q rows, O in coopmat accumulators. K/V staged in LDS, or loaded from global memory with FLIP_DIRECT.
 const bool FLIP            = (Flags & 64) != 0;
 const bool FLIP_DIRECT     = (Flags & 128) != 0;
+// scalar path: barrier before the K/V reads of a block whose mask load was skipped (see flash_attn.comp)
+const bool MASK_SYNC       = (Flags & 256) != 0;
 // scalar path: the KV chunk mode below (a separate pipeline, so the other pipelines carry none of its code)
 const bool KV_CHUNK_MODE   = (Flags & 512) != 0;
 
