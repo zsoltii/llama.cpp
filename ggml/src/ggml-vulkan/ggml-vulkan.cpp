@@ -1326,6 +1326,39 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device, 
         }
     }
 
+    // AMD RDNA2 prefill with head size 256 on f16 K/V (also the f16 scratch of a quantized cache): two row groups
+    // of 8 rows. RX 6900 XT, 512 rows, gqa 6, kv 33280, causal mask: 23.7 -> 19.9 ms
+    if (device->vendor_id == VK_VENDOR_ID_AMD && device->architecture == AMD_RDNA2 && n_rows >= 64 &&
+            result.subgroup_size == 64 && result.d_split == 8 && hsk == 256 && hsv == 256 &&
+            k_type == GGML_TYPE_F16 && v_type == GGML_TYPE_F16) {
+        vk_fa_tuning_params tuned = result;
+        tuned.block_rows     = 16;
+        tuned.block_cols     = 32;
+        tuned.row_split      = 2;
+        tuned.workgroup_size = 128;
+        tuned.limit_occupancy_shmem = 0;
+        if (ggml_vk_flash_attn_scalar_shmem_support(device, tuned, hsk, hsv, f32acc, k_type, v_type)) {
+            result = tuned;
+        }
+    }
+
+    // AMD RDNA2 decode with head size 256 (the GQA heads of one KV head as rows): one row group of 128 threads with
+    // exactly n_rows rows, so every K/V value is loaded and dequantized once per workgroup instead of once per row group.
+    // RX 6900 XT, kv 20736, f16 / q8_0 / iq4_nl, us: gqa 6 111 / 121 / 189 -> 83 / 82 / 101, gqa 4 203 / 104 / 167 -> 78 / 68 / 85
+    if (device->vendor_id == VK_VENDOR_ID_AMD && device->architecture == AMD_RDNA2 && hsk == 256 && hsv == 256 &&
+            n_rows >= 4 && n_rows <= 8 && result.subgroup_size == 64) {
+        vk_fa_tuning_params tuned = result;
+        tuned.block_rows     = n_rows;
+        tuned.block_cols     = 32;
+        tuned.row_split      = 1;
+        tuned.workgroup_size = 128;
+        tuned.d_split        = 16;
+        tuned.limit_occupancy_shmem = 0;
+        if (ggml_vk_flash_attn_scalar_shmem_support(device, tuned, hsk, hsv, f32acc, k_type, v_type)) {
+            result = tuned;
+        }
+    }
+
     // NVIDIA decode with head size 256 (the GQA heads of one KV head as rows): one row group of
     // 128 threads with exactly n_rows rows and 16-key blocks. kv 33280 gqa 6, f16 / q8_0 / q4_0 / iq4_nl, us:
     // RTX 3090 (coopmat2) 228 / 252 / 241 / 268 -> 180 / 138 / 135 / 175, T1200 (scalar) 1336 / 2081 / 1703 / 2744 ->
@@ -9563,6 +9596,10 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
     if (fa_nv256) {
         fa_wg_per_core = 4;
     }
+    // AMD RDNA2 hd256 decode tile (see get_fa_tuning_params_scalar): Br == N rows, so 5-8 verify tokens give more
+    // workgroups_x than Br; the KV must be split anyway or a long KV runs on a few workgroups
+    const bool fa_rdna2_256 = tuning_params.path == FA_SCALAR && ctx->device->vendor_id == VK_VENDOR_ID_AMD &&
+                              ctx->device->architecture == AMD_RDNA2 && HSK == 256 && HSV == 256 && Br == N && N >= 4 && N <= 8;
     const uint32_t Tr = CEIL_DIV(N, Br);
 
     // Try to use split_k when KV is large enough to be worth the overhead.
@@ -9578,7 +9615,7 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
         // Match the shader's per-split block count so no split is empty.
         const uint32_t per_blocks = CEIL_DIV(total_blocks, split_k);
         split_k = CEIL_DIV(total_blocks, per_blocks);
-    } else if (gqa_ratio > 1 && (workgroups_x <= Br || fa_nv256)) {
+    } else if (gqa_ratio > 1 && (workgroups_x <= Br || fa_nv256 || fa_rdna2_256)) {
         split_k = shader_core_count * fa_wg_per_core / (workgroups_x * workgroups_y * workgroups_z);
     } else if (gqa_ratio <= 1) {
         uint32_t total_wgs_no_split = Tr * workgroups_y * workgroups_z;
