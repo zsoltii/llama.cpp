@@ -9677,6 +9677,23 @@ void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const
     const uint32_t Br = fa_pipeline_state.Br;
     const uint32_t Bc = fa_pipeline_state.Bc;
 
+    // Target number of workgroups per shader core for split_k. NVIDIA Pascal (GTX 1080 Ti, decode): more than 2 per core
+    // only pays off with 2-4 heads per KV head and quantized K with hsk >= 256 (Qwen3.5 q4_0 kv=20736: 902 -> 397 us,
+    // 16 per core) or hsk >= 512. Otherwise 4 is best with up to 4 heads per KV head or hsk == 128 (8 from kv >= 8192:
+    // Qwen3-14B gqa5 tg64@d15k 20.7 -> 21.4 t/s), and 2 for the rest: gpt-oss hd64 gqa8 q8_0 kv=7680 263 -> 195 us,
+    // hd512 gqa1 1.4x.
+    uint32_t fa_wg_per_core = 2;
+    if (ctx->device->architecture == vk_device_architecture::NVIDIA_PRE_TURING) {
+        const bool k_quant = ggml_is_quantized(k_type_eff);
+        if (qk_ratio > 1 && qk_ratio <= 4 && ((k_quant && HSK >= 256) || HSK >= 512)) {
+            fa_wg_per_core = 16;
+        } else if (HSK == 128) {
+            fa_wg_per_core = KV >= 8192 ? 8 : 4;
+        } else if (qk_ratio <= 4 && HSK <= 256) {
+            fa_wg_per_core = 4;
+        }
+    }
+
     if (!xe_fa_opt) {
         GGML_ASSERT(Br == pipeline->wg_denoms[0]);
     }
