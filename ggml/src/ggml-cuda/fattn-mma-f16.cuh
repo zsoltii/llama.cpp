@@ -269,7 +269,7 @@ static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_co
     return fattn_mma_config(32, 1, 0, 0, 0, 0, 0, false);
 }
 
-static __host__ fattn_mma_config ggml_cuda_fattn_mma_get_config(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+static __host__ fattn_mma_config ggml_cuda_fattn_mma_get_config(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized) {
     if (ampere_mma_available(cc)) {
         return ggml_cuda_fattn_mma_get_config_ampere(DKQ, DV, ncols, quantized);
     }
@@ -303,7 +303,7 @@ static constexpr __device__ fattn_mma_config ggml_cuda_fattn_mma_get_config(cons
 #endif // defined(AMPERE_MMA_AVAILABLE)
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nthreads(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+static __host__ int ggml_cuda_fattn_mma_get_nthreads(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized) {
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nthreads;
 }
 
@@ -311,7 +311,7 @@ static constexpr __device__ int ggml_cuda_fattn_mma_get_nthreads(const int DKQ, 
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nthreads;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_occupancy(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+static __host__ int ggml_cuda_fattn_mma_get_occupancy(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized) {
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).occupancy;
 }
 
@@ -319,7 +319,7 @@ static constexpr __device__ int ggml_cuda_fattn_mma_get_occupancy(const int DKQ,
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).occupancy;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nbatch_fa(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+static __host__ int ggml_cuda_fattn_mma_get_nbatch_fa(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized) {
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nbatch_fa;
 }
 
@@ -327,7 +327,7 @@ static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_fa(const int DKQ,
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nbatch_fa;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nbatch_K2(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+static __host__ int ggml_cuda_fattn_mma_get_nbatch_K2(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized) {
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nbatch_K2;
 }
 
@@ -335,7 +335,7 @@ static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_K2(const int DKQ,
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nbatch_K2;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nbatch_V2(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+static __host__ int ggml_cuda_fattn_mma_get_nbatch_V2(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized) {
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nbatch_V2;
 }
 
@@ -343,7 +343,7 @@ static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_V2(const int DKQ,
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nbatch_V2;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nbatch_combine(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+static __host__ int ggml_cuda_fattn_mma_get_nbatch_combine(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized) {
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nbatch_combine;
 }
 
@@ -351,7 +351,7 @@ static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_combine(const int
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nbatch_combine;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nstages_target(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+static __host__ int ggml_cuda_fattn_mma_get_nstages_target(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized) {
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nstages_target;
 }
 
@@ -359,7 +359,7 @@ static constexpr __device__ int ggml_cuda_fattn_mma_get_nstages_target(const int
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nstages_target;
 }
 
-static __host__ bool ggml_cuda_fattn_mma_get_Q_in_reg(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+static __host__ bool ggml_cuda_fattn_mma_get_Q_in_reg(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized) {
     return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).Q_in_reg;
 }
 
@@ -384,7 +384,7 @@ static __host__ int get_cols_per_warp(const int cc) {
     }
 }
 
-static __host__ bool ggml_cuda_fattn_mma_get_swizzled(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+static __host__ bool ggml_cuda_fattn_mma_get_swizzled(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized) {
     return turing_mma_available(cc) &&
         ggml_cuda_fattn_mma_get_nbatch_K2(DKQ, DV, ncols, cc, quantized) % 32 == 0 && ggml_cuda_fattn_mma_get_nbatch_V2(DKQ, DV, ncols, cc, quantized) % 32 == 0;
 }
@@ -400,7 +400,7 @@ static constexpr __device__ bool ggml_cuda_fattn_mma_get_swizzled(const int DKQ,
 
 // ------------------------------------------------------------------------------------------------------------------
 
-static __host__ int ggml_cuda_fattn_mma_get_nstages(const int DKQ, const int DV, const int ncols1, const int ncols2, const int cc, const bool quantized = false) {
+static __host__ int ggml_cuda_fattn_mma_get_nstages(const int DKQ, const int DV, const int ncols1, const int ncols2, const int cc, const bool quantized) {
     return cp_async_available(cc) && ncols2 >= 2 ? ggml_cuda_fattn_mma_get_nstages_target(DKQ, DV, ncols1*ncols2, cc, quantized) : 0;
 }
 
