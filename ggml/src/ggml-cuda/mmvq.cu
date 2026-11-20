@@ -771,7 +771,6 @@ static __global__ void mul_mat_vec_q(
     constexpr vec_dot_q_cuda_t vec_dot_q_cuda = get_vec_dot_q_cuda(type);
 
     const     int tid = warp_size*threadIdx.y + threadIdx.x;
-    const     int row0 = rows_per_cuda_block*blockIdx.x;
     const     int blocks_per_row_x = ncols_x / qk;
     constexpr int blocks_per_iter = vdr * nwarps*warp_size / qi;
 
@@ -782,6 +781,11 @@ static __global__ void mul_mat_vec_q(
         dst = fusion.shared_dst;
         stride_col_dst = fusion.shared_stride_col_dst;
     }
+
+    // the last block starts earlier if it would have fewer than rows_per_cuda_block rows, it recomputes rows of the
+    // previous block instead of reading past the end of the weights
+    const int row0 = rows_per_cuda_block == 1 ? blockIdx.x :
+        max(0, min(int(rows_per_cuda_block*blockIdx.x), int(stride_col_dst) - rows_per_cuda_block));
 
     uint32_t channel_x;
     uint32_t channel_y;

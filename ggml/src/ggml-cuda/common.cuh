@@ -502,6 +502,12 @@ struct ggml_cuda_unroll<1> {
     }
 };
 
+// kvalues_iq4nl as a constexpr function, the table in ggml-common.h cannot be used in constant expressions
+static constexpr __host__ __device__ int ggml_cuda_kvalue_iq4nl(const int i) {
+    constexpr int8_t values[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
+    return values[i];
+}
+
 template<int width = WARP_SIZE>
 static __device__ __forceinline__ int warp_reduce_sum(int x) {
 #if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA) && __CUDA_ARCH__ >= GGML_CUDA_CC_AMPERE

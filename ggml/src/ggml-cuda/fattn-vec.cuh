@@ -115,22 +115,20 @@ static __global__ void flash_attn_ext_vec(
     const int gqa_ratio = ne02 / ne12; // With grouped query attention there are > 1 Q matrices per K, V matrix.
     int sequence;
     int head; // the first Q head of the block
-    int ncols_valid = ncols;
     if constexpr (ncols2 == 1) {
         sequence = blockIdx.z / ne02;
         head     = blockIdx.z - sequence*ne02;
     } else {
-        const int ntiles_gqa = (gqa_ratio + ncols2 - 1) / ncols2;
+        // ncols2 divides gqa_ratio, see ggml_cuda_flash_attn_ext_vec_gqa_heads
+        const int ntiles_gqa = gqa_ratio / ncols2;
         sequence = blockIdx.z / (ntiles_gqa*ne12);
         const int z       = blockIdx.z - sequence*ntiles_gqa*ne12;
         const int head_kv = z / ntiles_gqa;
-        head        = head_kv*gqa_ratio + (z - head_kv*ntiles_gqa)*ncols2;
-        ncols_valid = min(ncols2, (head_kv + 1)*gqa_ratio - head);
+        head = head_kv*gqa_ratio + (z - head_kv*ntiles_gqa)*ncols2;
     }
-    // whether column j is a real Q column (token or head) of this block
+    // whether column j is a real Q column (token) of this block
     const auto col_valid = [&](const int j) {
-        return ncols2 > 1 ? j % ncols2 < ncols_valid && (ncols1 == 1 || ic0 + j / ncols2 < int(ne01.z)) :
-            (ncols == 1 || ic0 + j < int(ne01.z));
+        return ncols1 == 1 || ic0 + j / ncols2 < int(ne01.z);
     };
     // offset of the Q column j
     const auto Q_col = [&](const int j) {

@@ -35,7 +35,7 @@ struct fattn_mma_config {
         return fattn_mma_config{(nthreads_), (occupancy_), (nbatch_fa_), (nbatch_K2_), (nbatch_V2_), (nbatch_combine_), (nstages_target_), (Q_in_reg_)};           \
     }                                                                                                                                                              \
 
-static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_config_ampere(const int DKQ, const int DV, const int ncols) {
+static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_config_ampere(const int DKQ, const int DV, const int ncols, const bool quantized) {
     GGML_CUDA_FATTN_MMA_CONFIG_CASE( 40,  40,  8, 128, 2, 128,  24,  24,  24, 2, true);
     GGML_CUDA_FATTN_MMA_CONFIG_CASE( 40,  40, 16, 128, 2,  64,  24,  24,  24, 2, true);
     GGML_CUDA_FATTN_MMA_CONFIG_CASE( 40,  40, 32, 128, 2,  64,  24,  24,  24, 2, true);
@@ -84,8 +84,11 @@ static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_co
     GGML_CUDA_FATTN_MMA_CONFIG_CASE(320, 256, 32, 128, 2,  32, 128, 128, 128, 1, false);
     GGML_CUDA_FATTN_MMA_CONFIG_CASE(320, 256, 64, 256, 1,  32, 128, 128, 128, 1, false);
 
-    // quantized K/V (key ncols + 1000, see ggml_cuda_fattn_mma_cfg_off): 2-stage pipeline, K and V share one f16 tile
-    GGML_CUDA_FATTN_MMA_CONFIG_CASE(512, 512, 1008, 128, 2,  64, 256, 256, 128, 2, true);
+    // quantized K/V: 2-stage pipeline, K and V share one f16 tile, the 2-stage pipeline does not fit with separate f16 K and V tiles
+    if (quantized && DKQ == 512) {
+        GGML_CUDA_FATTN_MMA_CONFIG_CASE(512, 512,  8, 128, 2,  64, 256, 256, 128, 2, true);
+        return fattn_mma_config(32, 1, 0, 0, 0, 0, 0, false);
+    }
     GGML_CUDA_FATTN_MMA_CONFIG_CASE(512, 512,  8, 128, 2,  64, 128, 128, 128, 1, false);
     GGML_CUDA_FATTN_MMA_CONFIG_CASE(512, 512, 16, 256, 1,  64, 128, 128, 128, 1, false);
     GGML_CUDA_FATTN_MMA_CONFIG_CASE(512, 512, 32, 256, 1,  32, 128, 128, 128, 1, false);
@@ -118,7 +121,7 @@ static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_co
     GGML_CUDA_FATTN_MMA_CONFIG_CASE(576, 512, 32, 128, 2,  32, 160, 128, 128, 1, false);
     GGML_CUDA_FATTN_MMA_CONFIG_CASE(576, 512, 64, 256, 1,  32, 160, 128, 128, 1, false);
 
-    return ggml_cuda_fattn_mma_get_config_ampere(DKQ, DV, ncols);
+    return ggml_cuda_fattn_mma_get_config_ampere(DKQ, DV, ncols, false);
 }
 
 static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_config_volta(const int DKQ, const int DV, const int ncols) {
@@ -139,7 +142,7 @@ static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_co
     GGML_CUDA_FATTN_MMA_CONFIG_CASE(256, 256, 64, 128, 2, 32, 128, 64, 128, 2, false);
 
     // TODO tune specifically for Volta
-    return ggml_cuda_fattn_mma_get_config_ampere(DKQ, DV, ncols);
+    return ggml_cuda_fattn_mma_get_config_ampere(DKQ, DV, ncols, false);
 }
 
 static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_config_rdna(const int DKQ, const int DV, const int ncols) {
@@ -266,9 +269,9 @@ static constexpr __host__ __device__ fattn_mma_config ggml_cuda_fattn_mma_get_co
     return fattn_mma_config(32, 1, 0, 0, 0, 0, 0, false);
 }
 
-static __host__ fattn_mma_config ggml_cuda_fattn_mma_get_config(const int DKQ, const int DV, const int ncols, const int cc) {
+static __host__ fattn_mma_config ggml_cuda_fattn_mma_get_config(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
     if (ampere_mma_available(cc)) {
-        return ggml_cuda_fattn_mma_get_config_ampere(DKQ, DV, ncols);
+        return ggml_cuda_fattn_mma_get_config_ampere(DKQ, DV, ncols, quantized);
     }
     if (turing_mma_available(cc)) {
         return ggml_cuda_fattn_mma_get_config_turing(DKQ, DV, ncols);
@@ -283,9 +286,9 @@ static __host__ fattn_mma_config ggml_cuda_fattn_mma_get_config(const int DKQ, c
     return ggml_cuda_fattn_mma_get_config_volta(DKQ, DV, ncols);
 }
 
-static constexpr __device__ fattn_mma_config ggml_cuda_fattn_mma_get_config(const int DKQ, const int DV, const int ncols) {
+static constexpr __device__ fattn_mma_config ggml_cuda_fattn_mma_get_config(const int DKQ, const int DV, const int ncols, const bool quantized = false) {
 #if defined(AMPERE_MMA_AVAILABLE)
-    return ggml_cuda_fattn_mma_get_config_ampere(DKQ, DV, ncols);
+    return ggml_cuda_fattn_mma_get_config_ampere(DKQ, DV, ncols, quantized);
 #elif defined(TURING_MMA_AVAILABLE)
     return ggml_cuda_fattn_mma_get_config_turing(DKQ, DV, ncols);
 #elif defined(AMD_MFMA_AVAILABLE)
@@ -295,78 +298,73 @@ static constexpr __device__ fattn_mma_config ggml_cuda_fattn_mma_get_config(cons
 #elif defined(AMD_WMMA_AVAILABLE)
     return ggml_cuda_fattn_mma_get_config_rdna(DKQ, DV, ncols);
 #else
-    GGML_UNUSED_VARS(DKQ, DV, ncols);
+    GGML_UNUSED_VARS(DKQ, DV, ncols, quantized);
     return fattn_mma_config(32, 1, 0, 0, 0, 0, 0, false);
 #endif // defined(AMPERE_MMA_AVAILABLE)
 }
 
-// Quantized K/V of head size 512 has its own configuration: the 2-stage pipeline does not fit with separate f16 K and V tiles.
-static constexpr __host__ __device__ int ggml_cuda_fattn_mma_cfg_off(const int DKQ, const int KV_type) {
-    return KV_type != GGML_TYPE_F16 && DKQ == 512 ? 1000 : 0;
+static __host__ int ggml_cuda_fattn_mma_get_nthreads(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nthreads;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nthreads(const int DKQ, const int DV, const int ncols, const int cc) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc).nthreads;
+static constexpr __device__ int ggml_cuda_fattn_mma_get_nthreads(const int DKQ, const int DV, const int ncols, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nthreads;
 }
 
-static constexpr __device__ int ggml_cuda_fattn_mma_get_nthreads(const int DKQ, const int DV, const int ncols) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols).nthreads;
+static __host__ int ggml_cuda_fattn_mma_get_occupancy(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).occupancy;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_occupancy(const int DKQ, const int DV, const int ncols, const int cc) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc).occupancy;
+static constexpr __device__ int ggml_cuda_fattn_mma_get_occupancy(const int DKQ, const int DV, const int ncols, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).occupancy;
 }
 
-static constexpr __device__ int ggml_cuda_fattn_mma_get_occupancy(const int DKQ, const int DV, const int ncols) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols).occupancy;
+static __host__ int ggml_cuda_fattn_mma_get_nbatch_fa(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nbatch_fa;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nbatch_fa(const int DKQ, const int DV, const int ncols, const int cc) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc).nbatch_fa;
+static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_fa(const int DKQ, const int DV, const int ncols, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nbatch_fa;
 }
 
-static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_fa(const int DKQ, const int DV, const int ncols) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols).nbatch_fa;
+static __host__ int ggml_cuda_fattn_mma_get_nbatch_K2(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nbatch_K2;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nbatch_K2(const int DKQ, const int DV, const int ncols, const int cc) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc).nbatch_K2;
+static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_K2(const int DKQ, const int DV, const int ncols, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nbatch_K2;
 }
 
-static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_K2(const int DKQ, const int DV, const int ncols) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols).nbatch_K2;
+static __host__ int ggml_cuda_fattn_mma_get_nbatch_V2(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nbatch_V2;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nbatch_V2(const int DKQ, const int DV, const int ncols, const int cc) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc).nbatch_V2;
+static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_V2(const int DKQ, const int DV, const int ncols, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nbatch_V2;
 }
 
-static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_V2(const int DKQ, const int DV, const int ncols) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols).nbatch_V2;
+static __host__ int ggml_cuda_fattn_mma_get_nbatch_combine(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nbatch_combine;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nbatch_combine(const int DKQ, const int DV, const int ncols, const int cc) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc).nbatch_combine;
+static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_combine(const int DKQ, const int DV, const int ncols, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nbatch_combine;
 }
 
-static constexpr __device__ int ggml_cuda_fattn_mma_get_nbatch_combine(const int DKQ, const int DV, const int ncols) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols).nbatch_combine;
+static __host__ int ggml_cuda_fattn_mma_get_nstages_target(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).nstages_target;
 }
 
-static __host__ int ggml_cuda_fattn_mma_get_nstages_target(const int DKQ, const int DV, const int ncols, const int cc) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc).nstages_target;
+static constexpr __device__ int ggml_cuda_fattn_mma_get_nstages_target(const int DKQ, const int DV, const int ncols, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).nstages_target;
 }
 
-static constexpr __device__ int ggml_cuda_fattn_mma_get_nstages_target(const int DKQ, const int DV, const int ncols) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols).nstages_target;
+static __host__ bool ggml_cuda_fattn_mma_get_Q_in_reg(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc, quantized).Q_in_reg;
 }
 
-static __host__ bool ggml_cuda_fattn_mma_get_Q_in_reg(const int DKQ, const int DV, const int ncols, const int cc) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, cc).Q_in_reg;
-}
-
-static constexpr __device__ bool ggml_cuda_fattn_mma_get_Q_in_reg(const int DKQ, const int DV, const int ncols) {
-    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols).Q_in_reg;
+static constexpr __device__ bool ggml_cuda_fattn_mma_get_Q_in_reg(const int DKQ, const int DV, const int ncols, const bool quantized = false) {
+    return ggml_cuda_fattn_mma_get_config(DKQ, DV, ncols, quantized).Q_in_reg;
 }
 
 static constexpr __device__ int get_cols_per_thread() {
@@ -386,34 +384,34 @@ static __host__ int get_cols_per_warp(const int cc) {
     }
 }
 
-static __host__ bool ggml_cuda_fattn_mma_get_swizzled(const int DKQ, const int DV, const int ncols, const int cc) {
+static __host__ bool ggml_cuda_fattn_mma_get_swizzled(const int DKQ, const int DV, const int ncols, const int cc, const bool quantized = false) {
     return turing_mma_available(cc) &&
-        ggml_cuda_fattn_mma_get_nbatch_K2(DKQ, DV, ncols, cc) % 32 == 0 && ggml_cuda_fattn_mma_get_nbatch_V2(DKQ, DV, ncols, cc) % 32 == 0;
+        ggml_cuda_fattn_mma_get_nbatch_K2(DKQ, DV, ncols, cc, quantized) % 32 == 0 && ggml_cuda_fattn_mma_get_nbatch_V2(DKQ, DV, ncols, cc, quantized) % 32 == 0;
 }
 
-static constexpr __device__ bool ggml_cuda_fattn_mma_get_swizzled(const int DKQ, const int DV, const int ncols) {
+static constexpr __device__ bool ggml_cuda_fattn_mma_get_swizzled(const int DKQ, const int DV, const int ncols, const bool quantized = false) {
 #ifdef TURING_MMA_AVAILABLE
-    return ggml_cuda_fattn_mma_get_nbatch_K2(DKQ, DV, ncols) % 32 == 0 && ggml_cuda_fattn_mma_get_nbatch_V2(DKQ, DV, ncols) % 32 == 0;
+    return ggml_cuda_fattn_mma_get_nbatch_K2(DKQ, DV, ncols, quantized) % 32 == 0 && ggml_cuda_fattn_mma_get_nbatch_V2(DKQ, DV, ncols, quantized) % 32 == 0;
 #else
-    GGML_UNUSED_VARS(DKQ, DV, ncols);
+    GGML_UNUSED_VARS(DKQ, DV, ncols, quantized);
     return false;
 #endif // TURING_MMA_AVAILABLE
 }
 
 // ------------------------------------------------------------------------------------------------------------------
 
-static __host__ int ggml_cuda_fattn_mma_get_nstages(const int DKQ, const int DV, const int ncols1, const int ncols2, const int cc, const int cfg_off = 0) {
-    return cp_async_available(cc) && ncols2 >= 2 ? ggml_cuda_fattn_mma_get_nstages_target(DKQ, DV, ncols1*ncols2 + cfg_off, cc) : 0;
+static __host__ int ggml_cuda_fattn_mma_get_nstages(const int DKQ, const int DV, const int ncols1, const int ncols2, const int cc, const bool quantized = false) {
+    return cp_async_available(cc) && ncols2 >= 2 ? ggml_cuda_fattn_mma_get_nstages_target(DKQ, DV, ncols1*ncols2, cc, quantized) : 0;
 }
 
 static constexpr __device__ int ggml_cuda_fattn_mma_get_nstages(
-        const int DKQ, const int DV, const int ncols1, const int ncols2, const bool use_sparse, const int cfg_off = 0) {
+        const int DKQ, const int DV, const int ncols1, const int ncols2, const bool use_sparse, const bool quantized = false) {
 #ifdef CP_ASYNC_AVAILABLE
-    const int nstages_target = ncols2 >= 2 ? ggml_cuda_fattn_mma_get_nstages_target(DKQ, DV, ncols1*ncols2 + cfg_off) : 0;
+    const int nstages_target = ncols2 >= 2 ? ggml_cuda_fattn_mma_get_nstages_target(DKQ, DV, ncols1*ncols2, quantized) : 0;
     // sparse gather is not implemented for multi-stage loading
     return use_sparse && nstages_target > 1 ? 1 : nstages_target;
 #else
-    GGML_UNUSED_VARS(DKQ, DV, ncols1, ncols2, use_sparse, cfg_off);
+    GGML_UNUSED_VARS(DKQ, DV, ncols1, ncols2, use_sparse, quantized);
     return 0;
 #endif // CP_ASYNC_AVAILABLE
 }
@@ -434,10 +432,9 @@ static constexpr __host__ __device__ int flash_attn_ext_f16_quant_row_bytes(cons
 // so that __byte_perm looks up 4 nibbles at once.
 template<int KV_type>
 static constexpr __device__ uint32_t flash_attn_ext_f16_quant_table(const int w, const bool high) {
-    constexpr int values_iq4nl[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113}; // kvalues_iq4nl
     uint32_t res = 0;
     for (int l = 0; l < 4; ++l) {
-        const int v = KV_type == GGML_TYPE_Q4_0 ? 4*w + l - 8 : values_iq4nl[4*w + l];
+        const int v = KV_type == GGML_TYPE_Q4_0 ? 4*w + l - 8 : ggml_cuda_kvalue_iq4nl(4*w + l);
         const int a = v < 0 ? -v : v;
         uint32_t bits = 0;
         if (a != 0) {
@@ -793,17 +790,17 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
     constexpr int  cols_per_warp   = T_B_KQ::I;
     constexpr int  cols_per_thread = get_cols_per_thread();
     constexpr int  np              = cols_per_warp > ncols ? nwarps : nwarps * cols_per_warp/ncols; // Number of parallel CUDA warps per Q column.
-    constexpr int  cfg_off         = ggml_cuda_fattn_mma_cfg_off(DKQ, KV_type);
-    constexpr int  nbatch_fa       = ggml_cuda_fattn_mma_get_nbatch_fa(DKQ, DV, ncols + cfg_off);
-    constexpr int  nbatch_K2       = ggml_cuda_fattn_mma_get_nbatch_K2(DKQ, DV, ncols + cfg_off);
-    constexpr int  nbatch_V2       = ggml_cuda_fattn_mma_get_nbatch_V2(DKQ, DV, ncols + cfg_off);
-    constexpr bool Q_in_reg        = ggml_cuda_fattn_mma_get_Q_in_reg (DKQ, DV, ncols + cfg_off);
-    constexpr int  nstages         = ggml_cuda_fattn_mma_get_nstages  (DKQ, DV, ncols1, ncols2, use_sparse, cfg_off);
+    constexpr bool quantized       = KV_type != GGML_TYPE_F16;
+    constexpr int  nbatch_fa       = ggml_cuda_fattn_mma_get_nbatch_fa(DKQ, DV, ncols, quantized);
+    constexpr int  nbatch_K2       = ggml_cuda_fattn_mma_get_nbatch_K2(DKQ, DV, ncols, quantized);
+    constexpr int  nbatch_V2       = ggml_cuda_fattn_mma_get_nbatch_V2(DKQ, DV, ncols, quantized);
+    constexpr bool Q_in_reg        = ggml_cuda_fattn_mma_get_Q_in_reg (DKQ, DV, ncols, quantized);
+    constexpr int  nstages         = ggml_cuda_fattn_mma_get_nstages  (DKQ, DV, ncols1, ncols2, use_sparse, quantized);
 
     constexpr int DKQp = GGML_PAD(DKQ, 16);
     constexpr int DVp  = GGML_PAD(DV, 16);
 
-    constexpr bool swz = ggml_cuda_fattn_mma_get_swizzled(DKQ, DV, ncols + cfg_off);
+    constexpr bool swz = ggml_cuda_fattn_mma_get_swizzled(DKQ, DV, ncols, quantized);
     constexpr int stride_tile_K = swz ? nbatch_K2 : nbatch_K2 + 4;
     constexpr int stride_tile_V = V_is_K_view ? stride_tile_K : (swz ? nbatch_V2 : nbatch_V2 + 4);
 
@@ -1470,13 +1467,13 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
     constexpr int  cols_per_warp   = T_B_KQ::I;
     constexpr int  cols_per_thread = get_cols_per_thread();
     constexpr int  np              = cols_per_warp > ncols ? nwarps : nwarps * cols_per_warp/ncols; // Number of parallel CUDA warps per Q column.
-    constexpr int  cfg_off         = ggml_cuda_fattn_mma_cfg_off(DKQ, KV_type);
-    constexpr int  nbatch_fa       = ggml_cuda_fattn_mma_get_nbatch_fa     (DKQ, DV, ncols + cfg_off);
-    constexpr int  nbatch_K2       = ggml_cuda_fattn_mma_get_nbatch_K2     (DKQ, DV, ncols + cfg_off);
-    constexpr int  nbatch_V2       = ggml_cuda_fattn_mma_get_nbatch_V2     (DKQ, DV, ncols + cfg_off);
-    constexpr int  nbatch_combine  = ggml_cuda_fattn_mma_get_nbatch_combine(DKQ, DV, ncols + cfg_off);
-    constexpr bool Q_in_reg        = ggml_cuda_fattn_mma_get_Q_in_reg      (DKQ, DV, ncols + cfg_off);
-    constexpr int  nstages         = ggml_cuda_fattn_mma_get_nstages       (DKQ, DV, ncols1, ncols2, use_sparse, cfg_off);
+    constexpr bool quantized       = KV_type != GGML_TYPE_F16;
+    constexpr int  nbatch_fa       = ggml_cuda_fattn_mma_get_nbatch_fa     (DKQ, DV, ncols, quantized);
+    constexpr int  nbatch_K2       = ggml_cuda_fattn_mma_get_nbatch_K2     (DKQ, DV, ncols, quantized);
+    constexpr int  nbatch_V2       = ggml_cuda_fattn_mma_get_nbatch_V2     (DKQ, DV, ncols, quantized);
+    constexpr int  nbatch_combine  = ggml_cuda_fattn_mma_get_nbatch_combine(DKQ, DV, ncols, quantized);
+    constexpr bool Q_in_reg        = ggml_cuda_fattn_mma_get_Q_in_reg      (DKQ, DV, ncols, quantized);
+    constexpr int  nstages         = ggml_cuda_fattn_mma_get_nstages       (DKQ, DV, ncols1, ncols2, use_sparse, quantized);
 
     constexpr int DKQp = GGML_PAD(DKQ, 16);
     constexpr int DVp  = GGML_PAD(DV, 16);
@@ -1488,7 +1485,7 @@ static __device__ __forceinline__ void flash_attn_ext_f16_process_tile(
 
     static_assert(nwarps * (cols_per_warp/ncols2) % ncols1 == 0, "bad nwarps");
 
-    constexpr bool swz = ggml_cuda_fattn_mma_get_swizzled(DKQ, DV, ncols + cfg_off);
+    constexpr bool swz = ggml_cuda_fattn_mma_get_swizzled(DKQ, DV, ncols, quantized);
     constexpr int stride_tile_Q = DKQp/2 + 4;
     constexpr int stride_tile_K = swz ? nbatch_K2 : nbatch_K2 + 4;
     constexpr int stride_tile_V = V_is_K_view ? stride_tile_K : (swz ? nbatch_V2 : nbatch_V2 + 4);
@@ -2084,7 +2081,7 @@ static constexpr __host__ __device__ bool ggml_cuda_flash_attn_ext_mma_f16_may_u
 }
 
 template<int DKQ, int DV, int ncols1, int ncols2, bool use_logit_softcap, bool V_is_K_view, bool use_sparse, int KV_type = GGML_TYPE_F16>
-__launch_bounds__(ggml_cuda_fattn_mma_get_nthreads(DKQ, DV, ncols1*ncols2 + ggml_cuda_fattn_mma_cfg_off(DKQ, KV_type)), ggml_cuda_fattn_mma_get_occupancy(DKQ, DV, ncols1*ncols2 + ggml_cuda_fattn_mma_cfg_off(DKQ, KV_type)))
+__launch_bounds__(ggml_cuda_fattn_mma_get_nthreads(DKQ, DV, ncols1*ncols2, KV_type != GGML_TYPE_F16), ggml_cuda_fattn_mma_get_occupancy(DKQ, DV, ncols1*ncols2, KV_type != GGML_TYPE_F16))
 static __global__ void flash_attn_ext_f16(
         const char * Q_ptr,
         const char * K_ptr,
@@ -2136,8 +2133,8 @@ static __global__ void flash_attn_ext_f16(
         return;
     }
     // quantized K/V is implemented for the 2-stage pipeline only
-    constexpr int cfg_off = ggml_cuda_fattn_mma_cfg_off(DKQ, KV_type);
-    if (KV_type != GGML_TYPE_F16 && ggml_cuda_fattn_mma_get_nstages(DKQ, DV, ncols1, ncols2, use_sparse, cfg_off) <= 1) {
+    constexpr bool quantized = KV_type != GGML_TYPE_F16;
+    if (KV_type != GGML_TYPE_F16 && ggml_cuda_fattn_mma_get_nstages(DKQ, DV, ncols1, ncols2, use_sparse, quantized) <= 1) {
         NO_DEVICE_CODE;
         return;
     }
@@ -2171,8 +2168,8 @@ static __global__ void flash_attn_ext_f16(
 
     constexpr int warp_size = ggml_cuda_get_physical_warp_size();
     constexpr int ncols     = ncols1 * ncols2;
-    constexpr int nbatch_fa = ggml_cuda_fattn_mma_get_nbatch_fa(DKQ, DV, ncols + cfg_off);
-    constexpr int nthreads  = ggml_cuda_fattn_mma_get_nthreads(DKQ, DV, ncols + cfg_off);
+    constexpr int nbatch_fa = ggml_cuda_fattn_mma_get_nbatch_fa(DKQ, DV, ncols, quantized);
+    constexpr int nthreads  = ggml_cuda_fattn_mma_get_nthreads(DKQ, DV, ncols, quantized);
     constexpr int nwarps    = nthreads / warp_size;
 
     const int gqa_ratio = ne02 / ne12; // With grouped query attention there are > 1 Q matrices per K, V matrix.
@@ -2325,33 +2322,34 @@ void ggml_cuda_flash_attn_ext_mma_f16_case(ggml_backend_cuda_context & ctx, ggml
     ggml_cuda_flash_attn_ext_mma_f16_case_impl<DKQ, DV, ncols1, ncols2, GGML_TYPE_F16>(ctx, dst);
 }
 
-// KV_type != GGML_TYPE_F16: the kernel reads K and V of that quantized type directly.
-template <int DKQ, int DV, int ncols1, int ncols2, int KV_type>
-void ggml_cuda_flash_attn_ext_mma_f16_case_impl(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
-    const ggml_tensor * KQV = dst;
-    const int id = ggml_cuda_get_device();
-    const int cc = ggml_cuda_info().devices[id].cc;
+struct fattn_mma_launch_params {
+    int    nthreads;
+    int    nbatch_fa;
+    int    nstages;
+    size_t nbytes_shared;
+};
 
-    constexpr int ncols = ncols1 * ncols2;
+static __host__ fattn_mma_launch_params ggml_cuda_fattn_mma_get_launch_params(
+        const int DKQ, const int DV, const int ncols1, const int ncols2, const int KV_type, const int cc, const int warp_size) {
+    const int ncols   = ncols1 * ncols2;
+    const bool quantized = KV_type != GGML_TYPE_F16;
 
-    constexpr int cfg_off = ggml_cuda_fattn_mma_cfg_off(DKQ, KV_type);
-    const int  nthreads       = ggml_cuda_fattn_mma_get_nthreads      (DKQ, DV, ncols + cfg_off, cc);
-    const int  nbatch_fa      = ggml_cuda_fattn_mma_get_nbatch_fa     (DKQ, DV, ncols + cfg_off, cc);
-    const int  nbatch_K2      = ggml_cuda_fattn_mma_get_nbatch_K2     (DKQ, DV, ncols + cfg_off, cc);
-    const int  nbatch_V2      = ggml_cuda_fattn_mma_get_nbatch_V2     (DKQ, DV, ncols + cfg_off, cc);
-    const int  nbatch_combine = ggml_cuda_fattn_mma_get_nbatch_combine(DKQ, DV, ncols + cfg_off, cc);
-    const bool Q_in_reg       = ggml_cuda_fattn_mma_get_Q_in_reg      (DKQ, DV, ncols + cfg_off, cc);
-    const int  nstages        = ggml_cuda_fattn_mma_get_nstages       (DKQ, DV, ncols1, ncols2, cc, cfg_off);
+    const int  nthreads       = ggml_cuda_fattn_mma_get_nthreads      (DKQ, DV, ncols, cc, quantized);
+    const int  nbatch_fa      = ggml_cuda_fattn_mma_get_nbatch_fa     (DKQ, DV, ncols, cc, quantized);
+    const int  nbatch_K2      = ggml_cuda_fattn_mma_get_nbatch_K2     (DKQ, DV, ncols, cc, quantized);
+    const int  nbatch_V2      = ggml_cuda_fattn_mma_get_nbatch_V2     (DKQ, DV, ncols, cc, quantized);
+    const int  nbatch_combine = ggml_cuda_fattn_mma_get_nbatch_combine(DKQ, DV, ncols, cc, quantized);
+    const bool Q_in_reg       = ggml_cuda_fattn_mma_get_Q_in_reg      (DKQ, DV, ncols, cc, quantized);
+    const int  nstages        = ggml_cuda_fattn_mma_get_nstages       (DKQ, DV, ncols1, ncols2, cc, quantized);
 
     const int cols_per_warp = std::min(ncols, get_cols_per_warp(cc));
-    const int warp_size_host = ggml_cuda_info().devices[ctx.device].warp_size;
-    const int nwarps         = nthreads / warp_size_host;
+    const int nwarps        = nthreads / warp_size;
 
-    constexpr bool V_is_K_view = DKQ == 576; // Guaranteed by the kernel selection logic in fattn.cu
-    constexpr int  DKQp        = GGML_PAD(DKQ, 16);
+    const bool V_is_K_view = DKQ == 576; // Guaranteed by the kernel selection logic in fattn.cu
+    const int  DKQp        = GGML_PAD(DKQ, 16);
 
     // KV tile strides must match flash_attn_ext_f16_iter / _process_tile.
-    const bool swz = ggml_cuda_fattn_mma_get_swizzled(DKQ, DV, ncols + cfg_off, cc);
+    const bool swz = ggml_cuda_fattn_mma_get_swizzled(DKQ, DV, ncols, cc, quantized);
     const int stride_tile_K = swz ? nbatch_K2 : nbatch_K2 + 4;
     const int stride_tile_V = V_is_K_view ? stride_tile_K : (swz ? nbatch_V2 : nbatch_V2 + 4);
     const size_t nbytes_shared_KV_1stage = nbatch_fa            * std::max(stride_tile_K,  stride_tile_V) * sizeof(half2);
@@ -2361,12 +2359,34 @@ void ggml_cuda_flash_attn_ext_mma_f16_case_impl(ggml_backend_cuda_context & ctx,
     const size_t nbytes_shared_combine   = nwarps*cols_per_warp * (nbatch_combine + 4)                    * sizeof(half2);
 
     // quantized K/V: one f16 tile and one raw tile for K and V
-    const size_t nbytes_shared_KV = KV_type != GGML_TYPE_F16 ? nbytes_shared_KV_1stage + nbatch_fa*flash_attn_ext_f16_quant_row_bytes<KV_type>(DKQ) :
+    const int quant_row_bytes = KV_type == GGML_TYPE_Q8_0 ?
+        flash_attn_ext_f16_quant_row_bytes<GGML_TYPE_Q8_0>(DKQ) : flash_attn_ext_f16_quant_row_bytes<GGML_TYPE_Q4_0>(DKQ);
+    const size_t nbytes_shared_KV = KV_type != GGML_TYPE_F16 ? nbytes_shared_KV_1stage + nbatch_fa*quant_row_bytes :
         nstages <= 1 ? nbytes_shared_KV_1stage : nbytes_shared_KV_2stage;
 
     const size_t nbytes_shared_total = std::max(nbytes_shared_combine, Q_in_reg ?
         std::max(nbytes_shared_Q,  nbytes_shared_KV + nbytes_shared_mask) :
                  nbytes_shared_Q + nbytes_shared_KV + nbytes_shared_mask);
+
+    return {nthreads, nbatch_fa, nstages, nbytes_shared_total};
+}
+
+// KV_type != GGML_TYPE_F16: the kernel reads K and V of that quantized type directly.
+template <int DKQ, int DV, int ncols1, int ncols2, int KV_type>
+void ggml_cuda_flash_attn_ext_mma_f16_case_impl(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+    const ggml_tensor * KQV = dst;
+    const int id = ggml_cuda_get_device();
+    const int cc = ggml_cuda_info().devices[id].cc;
+
+    const int warp_size_host = ggml_cuda_info().devices[ctx.device].warp_size;
+    const fattn_mma_launch_params launch_params = ggml_cuda_fattn_mma_get_launch_params(DKQ, DV, ncols1, ncols2, KV_type, cc, warp_size_host);
+    const int    nthreads            = launch_params.nthreads;
+    const int    nbatch_fa           = launch_params.nbatch_fa;
+    const int    nstages             = launch_params.nstages;
+    const size_t nbytes_shared_total = launch_params.nbytes_shared;
+    const int    nwarps              = nthreads / warp_size_host;
+
+    constexpr bool V_is_K_view = DKQ == 576; // Guaranteed by the kernel selection logic in fattn.cu
 
     float logit_softcap;
     memcpy(&logit_softcap, (const float *) KQV->op_params + 2, sizeof(float));
@@ -2451,6 +2471,30 @@ void ggml_cuda_flash_attn_ext_mma_f16_case_impl(ggml_backend_cuda_context & ctx,
 #define DECL_FATTN_MMA_F16_CASE(DKQ, DV, ncols1, ncols2)                          \
     template void ggml_cuda_flash_attn_ext_mma_f16_case                           \
     <DKQ, DV, ncols1, ncols2>(ggml_backend_cuda_context & ctx, ggml_tensor * dst) \
+
+// Quantized K/V (KV_type != GGML_TYPE_F16), instantiated in template-instances/fattn-q-mma-instance-*.cu
+#define DECL_FATTN_MMA_Q_CASE(DKQ, ncols1, ncols2, KV_type)                                                 \
+    template void ggml_cuda_flash_attn_ext_mma_f16_case_impl                                                \
+    <DKQ, DKQ, ncols1, ncols2, KV_type>(ggml_backend_cuda_context & ctx, ggml_tensor * dst)                 \
+
+#if !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
+#define DECL_FATTN_MMA_Q_CASE_ALL_DKQ(KV_type)        \
+    extern DECL_FATTN_MMA_Q_CASE( 64, 1, 8, KV_type); \
+    extern DECL_FATTN_MMA_Q_CASE( 64, 2, 8, KV_type); \
+    extern DECL_FATTN_MMA_Q_CASE( 64, 2, 4, KV_type); \
+    extern DECL_FATTN_MMA_Q_CASE(128, 1, 8, KV_type); \
+    extern DECL_FATTN_MMA_Q_CASE(128, 2, 8, KV_type); \
+    extern DECL_FATTN_MMA_Q_CASE(128, 2, 4, KV_type); \
+    extern DECL_FATTN_MMA_Q_CASE(256, 1, 8, KV_type); \
+    extern DECL_FATTN_MMA_Q_CASE(256, 2, 8, KV_type); \
+    extern DECL_FATTN_MMA_Q_CASE(256, 2, 4, KV_type); \
+    extern DECL_FATTN_MMA_Q_CASE(512, 1, 8, KV_type); \
+    extern DECL_FATTN_MMA_Q_CASE(512, 2, 4, KV_type);
+
+DECL_FATTN_MMA_Q_CASE_ALL_DKQ(GGML_TYPE_Q8_0)
+DECL_FATTN_MMA_Q_CASE_ALL_DKQ(GGML_TYPE_Q4_0)
+DECL_FATTN_MMA_Q_CASE_ALL_DKQ(GGML_TYPE_IQ4_NL)
+#endif // !defined(GGML_USE_HIP) && !defined(GGML_USE_MUSA)
 
 #define DECL_FATTN_MMA_F16_CASE_ALL_NCOLS2(DKQ, DV, ncols)   \
     extern DECL_FATTN_MMA_F16_CASE(DKQ, DV, (ncols)/ 1,  1); \

@@ -603,6 +603,23 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
     }
 }
 
+// Columns per block of the quantized MMA kernel: ncols1 tokens x ncols2 Q heads of a K/V head
+static void ggml_cuda_flash_attn_ext_mma_q_cols(const int D, const ggml_type type, const int gqa_ratio, const int n_tokens, int & ncols1, int & ncols2) {
+    if (D == 512) {
+        // the only head size 512 variants with the 2-stage pipeline (Gemma-4 global layers):
+        // 1 token with 8 Q heads per K/V head, or 1-2 tokens with 4
+        ncols1 = gqa_ratio > 4 ? 1 : 2;
+        ncols2 = gqa_ratio > 4 ? 8 : 4;
+    } else if (gqa_ratio > 4) {
+        // 1 token: two 128-thread blocks per SM fit for the 4-bit types, not for q8_0 (larger raw tile)
+        ncols1 = n_tokens == 1 && (type != GGML_TYPE_Q8_0 || D == 64) ? 1 : 2;
+        ncols2 = 8;
+    } else {
+        ncols1 = 2;
+        ncols2 = 4;
+    }
+}
+
 // Decode / MTP verify (1-2 tokens) with a quantized KV cache at head size 256 on Ampere and newer: the MMA kernel
 // dequantizes K/V while it loads its tiles, so every K/V value is read once for all Q heads of a K/V head.
 // RTX 3090, vec -> this kernel, us (GGML_CUDA_FA_MMA_QUANT=0 for the A/B):
@@ -611,9 +628,9 @@ static bool ggml_cuda_fattn_kv_type_supported(const ggml_type type) {
 //   gqa 4, kv 20736, 2 tokens: iq4_nl  95 ->  59, q4_0  94 -> 57, q8_0  96 ->  82; 1 token stays on the vector kernel
 // Head size 128, kv 16384, 1 token, us: Phi-4 (gqa 4) q8_0 149 -> 97, q4_0 152 -> 52, iq4_nl 197 -> 55;
 //   Qwen3-14B (gqa 5) q8_0 148 -> 57, q4_0 152 -> 46. tg128 @ d16384, q8_0 KV: Phi-4 56.1 -> 62.1, Qwen3-14B 55.4 -> 68.3.
-static bool ggml_cuda_flash_attn_ext_mma_q_applies(const int cc, const ggml_tensor * dst) {
+static bool ggml_cuda_flash_attn_ext_mma_q_applies(const int device, const int cc, const ggml_tensor * dst) {
 #if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
-    GGML_UNUSED_VARS(cc, dst);
+    GGML_UNUSED_VARS(device, cc, dst);
     return false;
 #else
     static const bool enabled = []() {
@@ -662,10 +679,20 @@ static bool ggml_cuda_flash_attn_ext_mma_q_applies(const int cc, const ggml_tens
     }
 
     const int gqa_ratio = Q->ne[2] / K->ne[2];
-    if (Q->ne[0] == 512) {
-        return (Q->ne[1] == 1 && gqa_ratio > 4) || (Q->ne[1] <= 2 && gqa_ratio > 2 && gqa_ratio <= 4);
+    const bool selected = Q->ne[0] == 512 ?
+        (Q->ne[1] == 1 && gqa_ratio > 4) || (Q->ne[1] <= 2 && gqa_ratio > 2 && gqa_ratio <= 4) :
+        gqa_ratio > 4 || (gqa_ratio > 2 && (Q->ne[1] == 2 || Q->ne[0] == 128)); // 8 or 4 Q heads per block
+    if (!selected) {
+        return false;
     }
-    return gqa_ratio > 4 || (gqa_ratio > 2 && (Q->ne[1] == 2 || Q->ne[0] == 128)); // 8 or 4 Q heads per block
+
+    // the kernel needs the 2-stage pipeline and its tiles have to fit in the shared memory of the device
+    int ncols1;
+    int ncols2;
+    ggml_cuda_flash_attn_ext_mma_q_cols(Q->ne[0], K->type, gqa_ratio, Q->ne[1], ncols1, ncols2);
+    const fattn_mma_launch_params params = ggml_cuda_fattn_mma_get_launch_params(
+        Q->ne[0], Q->ne[0], ncols1, ncols2, K->type, cc, ggml_cuda_info().devices[device].warp_size);
+    return params.nstages == 2 && params.nbytes_shared <= ggml_cuda_info().devices[device].smpbo;
 #endif // defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
 }
 
@@ -674,20 +701,13 @@ static void ggml_cuda_flash_attn_ext_mma_q_type(ggml_backend_cuda_context & ctx,
     const ggml_tensor * Q = dst->src[0];
     const ggml_tensor * K = dst->src[1];
     const int gqa_ratio = Q->ne[2] / K->ne[2];
-    if constexpr (D == 512) {
-        // 8 columns (key ncols 1008 in fattn-mma-f16.cuh): the only head size 512 variants with the 2-stage pipeline
-        // (Gemma-4 global layers): 1 token with 8 Q heads per K/V head, or 1-2 tokens with 4
-        if (gqa_ratio > 4) {
-            GGML_ASSERT(Q->ne[1] == 1);
-            ggml_cuda_flash_attn_ext_mma_f16_case_impl<D, D, 1, 8, KV_type>(ctx, dst);
-        } else {
-            ggml_cuda_flash_attn_ext_mma_f16_case_impl<D, D, 2, 4, KV_type>(ctx, dst);
-        }
-    } else if (gqa_ratio > 4) {
-        // 1 token: two 128-thread blocks per SM fit for the 4-bit types, not for q8_0 (larger raw tile)
-        if (Q->ne[1] == 1 && (KV_type != GGML_TYPE_Q8_0 || D == 64)) {
-            ggml_cuda_flash_attn_ext_mma_f16_case_impl<D, D, 1, 8, KV_type>(ctx, dst);
-        } else {
+    int ncols1;
+    int ncols2;
+    ggml_cuda_flash_attn_ext_mma_q_cols(D, (ggml_type) KV_type, gqa_ratio, Q->ne[1], ncols1, ncols2);
+    if (ncols1 == 1 && ncols2 == 8) {
+        ggml_cuda_flash_attn_ext_mma_f16_case_impl<D, D, 1, 8, KV_type>(ctx, dst);
+    } else if (D != 512 && ncols1 == 2 && ncols2 == 8) { // no head size 512 configuration with 16 columns
+        if constexpr (D != 512) {
             ggml_cuda_flash_attn_ext_mma_f16_case_impl<D, D, 2, 8, KV_type>(ctx, dst);
         }
     } else {
@@ -841,7 +861,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel_auto(const int device, 
     // If Turing tensor cores are available, use them:
     if (turing_mma_available(cc) && Q->ne[0] != 40 && Q->ne[0] != 72) {
         // no vector kernel for head size 512: the quantized cache would be converted to f16 first
-        if (Q->ne[0] == 512 && Q->ne[1] <= 2 && gqa_ratio > 2 && gqa_opt_applies && ggml_cuda_flash_attn_ext_mma_q_applies(cc, dst)) {
+        if (Q->ne[0] == 512 && Q->ne[1] <= 2 && gqa_ratio > 2 && gqa_opt_applies && ggml_cuda_flash_attn_ext_mma_q_applies(device, cc, dst)) {
             return BEST_FATTN_KERNEL_MMA_Q;
         }
         if (can_use_vector_kernel) {
@@ -858,7 +878,7 @@ static best_fattn_kernel ggml_cuda_get_best_fattn_kernel_auto(const int device, 
                 // The MMA kernel converts the whole quantized KV cache to f16 on every call, the vector kernel reads it
                 // directly: MTP verify (2 tokens) at 20k context on RTX 2080 Ti 1266 -> 279 us.
                 if (Q->ne[1] <= 2) {
-                    if (gqa_opt_applies && ggml_cuda_flash_attn_ext_mma_q_applies(cc, dst)) {
+                    if (gqa_opt_applies && ggml_cuda_flash_attn_ext_mma_q_applies(device, cc, dst)) {
                         return BEST_FATTN_KERNEL_MMA_Q;
                     }
                     return BEST_FATTN_KERNEL_VEC;

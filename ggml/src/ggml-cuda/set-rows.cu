@@ -110,22 +110,22 @@ static __device__ __forceinline__ void set_rows_quant_warp_block(const float x, 
             q = min(15, (int8_t)(x*id + 8.5f));
         } else {
             static_assert(type == GGML_TYPE_IQ4_NL, "unsupported type");
-            constexpr int8_t values[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113}; // kvalues_iq4nl
-            d = vmax / values[0];
+            d = vmax / ggml_cuda_kvalue_iq4nl(0);
             const float id = d ? 1.0f/d : 0.0f;
             const float xs = x*id;
             // best_index_int8 without the table lookups: ml is the last value <= xs
             int ml = 0;
 #pragma unroll
             for (int l = 1; l < 15; ++l) {
-                ml += values[l] <= xs;
+                ml += ggml_cuda_kvalue_iq4nl(l) <= xs;
             }
-            q = xs <= values[0] ? 0 : (xs >= values[15] ? 15 : (xs - values[ml] < values[ml + 1] - xs ? ml : ml + 1));
+            q = xs <= ggml_cuda_kvalue_iq4nl(0) ? 0 : (xs >= ggml_cuda_kvalue_iq4nl(15) ? 15 :
+                (xs - ggml_cuda_kvalue_iq4nl(ml) < ggml_cuda_kvalue_iq4nl(ml + 1) - xs ? ml : ml + 1));
 
             float v = 0.0f;
 #pragma unroll
             for (int l = 0; l < 16; ++l) {
-                v = l == q ? values[l] : v;
+                v = l == q ? ggml_cuda_kvalue_iq4nl(l) : v;
             }
             const float w  = x*x;
             const float sumqx = warp_reduce_sum<qk>(w*v*x);
