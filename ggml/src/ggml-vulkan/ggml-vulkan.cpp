@@ -5024,6 +5024,31 @@ vk_device ggml_vk_get_device(size_t idx) {
         device->subgroup_size = subgroup_props.subgroupSize;
         device->subgroup_size_log2 = uint32_t(log2f(float(device->subgroup_size)));
         device->uma = device->properties.deviceType == vk::PhysicalDeviceType::eIntegratedGpu;
+
+        // Without resizable BAR the host-visible VRAM window is small (typically 256 MiB). Drivers
+        // (e.g. ANV on xe) still hand out allocations from that memory type past the window by
+        // placing them in system memory, so later compute buffers end up being read over PCIe
+        // (catastrophic on Thunderbolt eGPUs). Only use host-visible vidmem when it covers most of VRAM.
+        if (!device->uma && !device->disable_host_visible_vidmem && getenv("GGML_VK_ALLOW_SMALL_BAR_VIDMEM") == nullptr) {
+            const vk::PhysicalDeviceMemoryProperties mem_props = device->physical_device.getMemoryProperties();
+            vk::DeviceSize vram = 0, bar = 0;
+            for (uint32_t i = 0; i < mem_props.memoryHeapCount; i++) {
+                if (mem_props.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+                    vram = std::max(vram, mem_props.memoryHeaps[i].size);
+                }
+            }
+            const vk::MemoryPropertyFlags bar_flags = vk::MemoryPropertyFlagBits::eDeviceLocal | vk::MemoryPropertyFlagBits::eHostVisible;
+            for (uint32_t i = 0; i < mem_props.memoryTypeCount; i++) {
+                if ((mem_props.memoryTypes[i].propertyFlags & bar_flags) == bar_flags) {
+                    bar = std::max(bar, mem_props.memoryHeaps[mem_props.memoryTypes[i].heapIndex].size);
+                }
+            }
+            if (bar > 0 && bar < vram / 2) {
+                device->disable_host_visible_vidmem = true;
+                GGML_LOG_INFO("ggml_vulkan: %s: small BAR (%zu MiB of %zu MiB VRAM host-visible), not using host-visible vidmem\n",
+                              device->properties.deviceName.data(), (size_t) (bar / (1024*1024)), (size_t) (vram / (1024*1024)));
+            }
+        }
         device->rebar = ggml_vk_has_rebar(device->physical_device);
         if (sm_builtins) {
             device->shader_core_count = sm_props.shaderSMCount;
