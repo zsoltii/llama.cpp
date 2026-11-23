@@ -84,9 +84,19 @@ Binaries: base builds `../llama.cpp-pr-vk-base/build-vk`, `../llama.cpp-upstream
 | `amd-rdna2-split-fix.sh` | Verifies the RDNA2 hd256 decode-tile split_k fix (`fa_rdna2_256`) on the 6900 XT: FA tests (also KV-chunk), hd256 micro nb 1-8, 27B and 9B pp2/4/8 @d16384, f16 and iq4_nl, base vs fixed build, 2 interleaved reps. |
 | `amd-topics.sh` | RX 6900 XT per-branch A/B (base vs topic, 2 interleaved reps, -r 3) of `mmq-rdna2-int-tile` (pp512/2048 9B/14B/27B), `mmid-expert-tile` (Gemma-26B, GLM), `fa-gqa-token-share` (9B/27B pp2/4/8 @d16384 per KV type), `mla-decode-head-groups` (GLM tg @d16384, `GGML_VK_FA_MLA_SPLIT` 0/1), `host-upload` and `sched-input-staging` (partial offload), `oom-alloc-failed` (tests). Falls back to the branch name without the `vulkan-` prefix. Parse with a script that reads `### base\|topic-<name> repN <label>` headers. |
 | `amd-hostupload-ppl.sh` | Correctness check of `vulkan-host-upload` on the 6900 XT: perplexity of 14B with `-ngl 20` and `-ngl 99` on the topic build and on the combined tip must match (the +700 % partial-offload prefill must not change results). |
+| `amd-mla-default.sh` | Checks that the MLA head-group split is on by default on AMD only: GLM tg64 @d16384 f16/q8_0/iq4_nl, default vs `GGML_VK_FA_MLA_SPLIT=0` vs base, FA tests. |
+| `amd-q5_1.sh` | `q5_1` KV in the scalar FA verify path on the 6900 XT: FA micro for q5_1/q5_0/q4_1/q8_0 (hd256 g4, nb 1-3) and 9B/27B pp2/4/8 @d16384, base vs `fa-gqa-token-share`. Showed that q5_1 gets faster on AMD; the NVIDIA slowdown is a coopmat2-replacement effect. |
+| `amd-oom-inject.sh` | Fault-injection test of `vulkan-oom-alloc-failed`: applies the DEV-only injector (`tools/vk-oom-inject.py`), builds, compiles `tools/oom-inject-test.cpp` and runs it with `GGML_VK_FAIL_ALLOC_NTH` = 1, 2, 3. Expected: first decode returns -2, process alive, the same context decodes normally afterwards (OOM-INJECT-PASS). Restores the worktree at the end. |
+| `amd-drop-check.sh` | Depth check of `sched-input-staging` and `mmid-expert-tile` on the 6900 XT: full offload, pp512/pp8 @d16384 (9B/14B/27B) and pp512 @d8192 (Gemma-26B, GLM), base vs topic, 2 reps. Showed that staging gives +5..15 % at depth (the earlier d0/partial-offload test missed it) and mmid is +-0. |
 | `amd-queue.sh` | First AMD queue (2026-11-21): HIP A/B of `-full` vs upstream, then Vulkan combined vs base on the 6900 XT (tests, tests with KV chunks, per-model benches). |
 | `amd-27b.sh` | 27B-only follow-up of the AMD queue (Vulkan iq4_nl KV and HIP q8_0 KV). |
 | `amd-resume.sh` | Resume script after the AMD queue was interrupted: Vulkan RDNA2 benches only (tests had already passed). |
+
+## HIP / CUDA A/B
+
+| Script | What it is for / what it measures |
+|---|---|
+| `hip-q23-sweep.sh` | HIP q2_K/q3_K MMQ vs dequantization + hipBLAS crossover on the 6900 XT: applies `tools/hip-q23-dev-patch.py` to `../llama.cpp-pr`, rebuilds the HIP library, `llama-bench -p 64..2048 -ub 2048` with `GGML_HIP_Q23_MODE` 1/2/unset on the requantized 14B Q2_K and Q3_K_M. Restores the file at the end. |
 
 ## Intel B50 round
 

@@ -8,6 +8,9 @@ Helpers: VRAM ballast, the perf-only test-case patch, result parsers.
 
 | Script | What it is for / what it measures |
 |---|---|
+| `hip-q23-dev-patch.py` | DEV-ONLY: makes the RDNA2 q2_K/q3_K MMQ-vs-hipBLAS rule switchable at run time (`GGML_HIP_Q23_MODE`), for `pr-branches/hip-q23-sweep.sh`. |
+| `vk-oom-inject.py` | DEV-ONLY fault injector for the Vulkan backend (`GGML_VK_FAIL_ALLOC_NTH=N`: the Nth device-buffer allocation inside graph_compute throws OutOfDeviceMemoryError once). Needs the `vulkan-oom-alloc-failed` topic. Never commit. |
+| `oom-inject-test.cpp` | Small llama.cpp program for the OOM injection: three decodes on one context; passes when the first returns an error and the rest succeed. Build line in the file header. |
 | `ballast.c` | VRAM ballast: `ballast <MiB> <secs> <devname>` allocates and touches that much VRAM on a device (Vulkan) and exits by itself after the timer (never kill it). Used for OOM and small-bar tests. Build: `gcc ballast.c -o ballast -lvulkan`. |
 
 ## Result parsers

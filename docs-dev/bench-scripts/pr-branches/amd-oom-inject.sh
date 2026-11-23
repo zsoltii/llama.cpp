@@ -13,9 +13,12 @@ echo "##### AMD oom inject $(date)"
 git -C $VKC checkout -q --detach speedup-pr-20261119-vulkan-oom-alloc-failed && echo "topic $(git -C $VKC rev-parse --short HEAD)" || exit 1
 python3 $HERE/../tools/vk-oom-inject.py $VKC || exit 1
 nice -n 19 cmake --build $VKC/build-vk -j16 --target llama ggml-vulkan > $R/amd-oom-build.log 2>&1; echo "build rc=$?"
-g++ -O1 -I $VKC/include -I $VKC/ggml/include $HERE/../tools/oom-inject-test.cpp -o $R/oom-inject-test -L $VKC/build-vk/bin -lllama -lggml -lggml-base -Wl,-rpath,$VKC/build-vk/bin 2>&1 | head -5
-echo "== no injection"; $R/oom-inject-test $M 2>&1 | grep -E "^decode|OOM-INJECT"
-for n in 1 2 3; do echo "== GGML_VK_FAIL_ALLOC_NTH=$n"; GGML_VK_FAIL_ALLOC_NTH=$n $R/oom-inject-test $M 2>&1 | grep -E "^decode|OOM-INJECT|graph_compute|injected|terminate|Abort" | head -6; echo "exit=$?"; done
+g++ -O1 -Wno-deprecated-declarations -I $VKC/include -I $VKC/ggml/include $HERE/../tools/oom-inject-test.cpp -o $R/oom-inject-test -L $VKC/build-vk/bin -lllama -lggml -lggml-base -Wl,-rpath,$VKC/build-vk/bin 2>&1 | grep -E "error|undefined|cannot" | head -5; ls -la $R/oom-inject-test | cut -c1-70
+run() { # label env...
+  echo "== $1"; shift; env "$@" $R/oom-inject-test $M > $R/oom-inject-run.out 2>&1; local rc=$?
+  grep -E "^decode|OOM-INJECT|graph_compute|injected|terminate|Abort|what\(\)" $R/oom-inject-run.out | head -8; echo "exit=$rc"; }
+run "no injection" X=1
+for n in 1 2 3; do run "GGML_VK_FAIL_ALLOC_NTH=$n" GGML_VK_FAIL_ALLOC_NTH=$n; done
 git -C $VKC checkout -- ggml/src/ggml-vulkan/ggml-vulkan.cpp ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
 git -C $VKC checkout -q --detach speedup-pr-20261119-vulkan; nice -n 19 cmake --build $VKC/build-vk -j16 > $R/amd-oom-restore.log 2>&1; echo "restore build rc=$? $(git -C $VKC rev-parse --short HEAD)"
 echo AMD-OOM-DONE
