@@ -329,13 +329,6 @@ bool ggml_vk_concat_supported(const ggml_tensor * src0, const ggml_tensor * src1
     return ggml_is_contiguous_rows(src0) && ggml_is_contiguous_rows(src1) && ggml_is_contiguous_rows(dst);
 }
 
-// concat in dim 0 with a transposed src1 (the delta-net conv input: conv state + transposed qkv of the ubatch): the
-// tiles of dst are transposed in shared memory, so that the reads of src1 are coalesced
-static bool ggml_vk_concat_tiled(const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst) {
-    return !ggml_is_quantized(dst->type) && ggml_vk_concat_unit_size(dst->type) == 4 && ggml_get_op_params_i32(dst, 0) == 0 &&
-           src1->nb[0] > src1->nb[1] && dst->ne[1] >= 32;
-}
-
 static bool vk_instance_initialized = false;
 
 vk_instance_t vk_instance;
@@ -4099,7 +4092,6 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     ggml_vk_create_pipeline(device, device->pipeline_concat_i8, "concat_i8", concat_i8_len, concat_i8_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_concat_i16, "concat_i16", concat_i16_len, concat_i16_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_concat_i32, "concat_i32", concat_i32_len, concat_i32_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {}, 1);
-    ggml_vk_create_pipeline(device, device->pipeline_concat_i32_tiled, "concat_i32_tiled", concat_i32_tiled_len, concat_i32_tiled_data, "main", 3, sizeof(vk_op_binary_push_constants), {512, 1, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_concat_transpose_i8, "concat_transpose_i8", concat_transpose_i8_len, concat_transpose_i8_data, "main", 3, sizeof(vk_op_binary_push_constants), {32, 32, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_concat_transpose_i16, "concat_transpose_i16", concat_transpose_i16_len, concat_transpose_i16_data, "main", 3, sizeof(vk_op_binary_push_constants), {32, 32, 1}, {}, 1);
     ggml_vk_create_pipeline(device, device->pipeline_concat_transpose_i32, "concat_transpose_i32", concat_transpose_i32_len, concat_transpose_i32_data, "main", 3, sizeof(vk_op_binary_push_constants), {32, 32, 1}, {}, 1);
@@ -10540,15 +10532,6 @@ static vk_pipeline ggml_vk_rms_norm_pipeline(const std::array<vk_pipeline, 3> & 
     return pipelines[2];
 }
 
-// pool_1d over large non-overlapping windows (the row max of build_amax_src1_f16): one workgroup per output.
-// RTX 3090, flint decode: 19.7 us per op with one invocation per output.
-static bool ggml_vk_pool1d_use_reduce(const ggml_tensor * dst) {
-    const int32_t k0 = dst->op_params[1];
-    const int32_t s0 = dst->op_params[2];
-    const int32_t p0 = dst->op_params[3];
-    return p0 == 0 && k0 == s0 && k0 >= 64;
-}
-
 static bool ggml_vk_concat_is_transposed(const vk_device & device, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * dst) {
     if (ggml_get_op_params_i32(dst, 0) != 0) {           // dim 0 only
         return false;
@@ -10721,7 +10704,7 @@ static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const 
         case 2:
             return ctx->device->pipeline_concat_i16;
         case 4:
-            return ggml_vk_concat_tiled(src0, src1, dst) ? ctx->device->pipeline_concat_i32_tiled : ctx->device->pipeline_concat_i32;
+            return ctx->device->pipeline_concat_i32;
         case 8:
             return ctx->device->pipeline_concat_i64;
         default:
@@ -11560,10 +11543,6 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
             }
             if (op == GGML_OP_CONCAT && ggml_is_quantized(dst->type)) {
                 ne = ne / ggml_blck_size(dst->type) * ggml_type_size(dst->type) / ggml_vk_concat_unit_size(dst->type);
-            }
-            if (op == GGML_OP_CONCAT && ggml_vk_concat_tiled(src0, src1, dst)) {
-                // one 512-thread workgroup per 32 x 32 tile
-                ne = CEIL_DIV(dst->ne[0], 32) * CEIL_DIV(dst->ne[1], 32) * dst->ne[2] * dst->ne[3] * 512;
             }
             // copy_to_quant has block size of 32, and each thread does QUANT_K elements.
             // Splitting into 512x512xZ wouldn't work well since each workgroup does 1024 elements.
@@ -12475,9 +12454,7 @@ void ggml_vk_concat(ggml_backend_vk_context * ctx, vk_context& subctx, const ggm
     const uint32_t nb10 = quantized ? 1 : src1->nb[0] / unit_size;
     const uint32_t nb20 = quantized ? 1 :  dst->nb[0] / unit_size;
 
-    const uint32_t n_threads = ggml_vk_concat_tiled(src0, src1, dst) ?
-        CEIL_DIV(ne20, 32) * CEIL_DIV((uint32_t)dst->ne[1], 32) * (uint32_t)dst->ne[2] * (uint32_t)dst->ne[3] * 512 :
-        ne20 * (uint32_t)dst->ne[1] * (uint32_t)dst->ne[2] * (uint32_t)dst->ne[3];
+    const uint32_t n_threads = ne20 * (uint32_t)dst->ne[1] * (uint32_t)dst->ne[2] * (uint32_t)dst->ne[3];
 
     vk_op_concat_push_constants pc {{
         n_threads,
