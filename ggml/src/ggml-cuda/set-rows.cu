@@ -1,4 +1,5 @@
 #include "set-rows.cuh"
+#include <type_traits>
 #include "cpy-utils.cuh"
 
 typedef void (*set_rows_kernel_t)(const char * src, char * dst);
@@ -213,15 +214,20 @@ static constexpr bool set_rows_quant_warp_available = false;
 static constexpr bool set_rows_quant_warp_available = true;
 #endif // defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
 
-template <typename idx_t, ggml_type type>
+// only for f32 sources; the template parameter lets the callers of other source types (bf16) compile, they never take this branch
+template <typename src_t, typename idx_t, ggml_type type>
 static void set_rows_cuda_quant_warp(
-        const float * src0_d, const idx_t * src1_d, char * dst_d,
+        const src_t * src0_d, const idx_t * src1_d, char * dst_d,
         const int64_t ne00, const int64_t ne01, const int64_t ne02, const int64_t ne03,
         const int64_t ne11, const int64_t ne12,
         const size_t nb01, const size_t nb02, const size_t nb03,
         const size_t nb10, const size_t nb11, const size_t nb12,
         const size_t nb1, const size_t nb2, const size_t nb3,
         cudaStream_t stream) {
+    if constexpr (!std::is_same_v<src_t, float>) {
+        GGML_UNUSED_VARS(src0_d, src1_d, dst_d, ne00, ne01, ne02, ne03, ne11, ne12, nb01, nb02, nb03, nb10, nb11, nb12, nb1, nb2, nb3, stream);
+        GGML_ABORT("set_rows_cuda_quant_warp: f32 source only");
+    } else {
     constexpr int qk = 32;
     GGML_ASSERT(ne00 % qk == 0);
     const int64_t ne_total = (ne00 * ne01 * ne02 * ne03) / qk;
@@ -240,6 +246,7 @@ static void set_rows_cuda_quant_warp(
         nb1, nb2, nb3,
         init_fastdiv_values((uint32_t) ne00), init_fastdiv_values((uint32_t) ne01), init_fastdiv_values((uint32_t) ne02),
         init_fastdiv_values((uint32_t) ne11), init_fastdiv_values((uint32_t) ne12));
+    }
 }
 
 // Template dispatch function for quantized set_rows
@@ -429,8 +436,8 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb1, nb2, nb3,
             stream
         );
-    } else if (dst->type == GGML_TYPE_Q4_0 && set_rows_quant_warp_available) {
-        set_rows_cuda_quant_warp<idx_t, GGML_TYPE_Q4_0>(
+    } else if (dst->type == GGML_TYPE_Q4_0 && set_rows_quant_warp_available && std::is_same_v<src_t, float>) {
+        set_rows_cuda_quant_warp<src_t, idx_t, GGML_TYPE_Q4_0>(
             src0_d, src1_d, (char *) dst->data,
             ne00, ne01, ne02, ne03,
             ne11, ne12,
@@ -489,8 +496,8 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb1, nb2, nb3,
             stream
         );
-    } else if (dst->type == GGML_TYPE_Q8_0 && set_rows_quant_warp_available) {
-        set_rows_cuda_quant_warp<idx_t, GGML_TYPE_Q8_0>(
+    } else if (dst->type == GGML_TYPE_Q8_0 && set_rows_quant_warp_available && std::is_same_v<src_t, float>) {
+        set_rows_cuda_quant_warp<src_t, idx_t, GGML_TYPE_Q8_0>(
             src0_d, src1_d, (char *) dst->data,
             ne00, ne01, ne02, ne03,
             ne11, ne12,
@@ -509,8 +516,8 @@ static void set_rows_cuda(ggml_backend_cuda_context & ctx, const ggml_tensor * s
             nb1, nb2, nb3,
             stream
         );
-    } else if (dst->type == GGML_TYPE_IQ4_NL && set_rows_quant_warp_available) {
-        set_rows_cuda_quant_warp<idx_t, GGML_TYPE_IQ4_NL>(
+    } else if (dst->type == GGML_TYPE_IQ4_NL && set_rows_quant_warp_available && std::is_same_v<src_t, float>) {
+        set_rows_cuda_quant_warp<src_t, idx_t, GGML_TYPE_IQ4_NL>(
             src0_d, src1_d, (char *) dst->data,
             ne00, ne01, ne02, ne03,
             ne11, ne12,
