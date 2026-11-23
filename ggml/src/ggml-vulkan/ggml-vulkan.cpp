@@ -1363,7 +1363,7 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device, 
     }
 
     // AMD RDNA2 prefill with head size 256 on f16 K/V (also the f16 scratch of a quantized cache): two row groups
-    // of 8 rows. RX 6900 XT, 512 rows, gqa 6, kv 33280, causal mask: 23.7 -> 19.9 ms (Qwen3.8-27B)
+    // of 8 rows. RX 6900 XT, 512 rows, gqa 6, kv 33280, causal mask: 23.7 -> 19.9 ms
     if (device->vendor_id == VK_VENDOR_ID_AMD && device->architecture == AMD_RDNA2 && n_rows >= 64 &&
             result.subgroup_size == 64 && result.d_split == 8 && hsk == 256 && hsv == 256 &&
             k_type == GGML_TYPE_F16 && v_type == GGML_TYPE_F16) {
@@ -1416,15 +1416,10 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device, 
     return result;
 }
 
-// M size of the coopmat1 FA shapes (MxNxK = Mx16x16): 16 when supported, else 8 (e.g. Intel Xe2), 0 if neither
+// M size of the coopmat1 FA shapes (MxNxK = Mx16x16): the shader (flash_attn_cm1.comp) uses 16. Devices that only
+// support 8x16x16 (Intel Xe2) have no coopmat1 FA here and use the scalar / Xe FA kernels (0 = not supported).
 static uint32_t ggml_vk_fa_cm1_m(const vk_device& device, bool f32acc) {
-    if (f32acc ? device->coopmat_support_16x16x16_f32acc : device->coopmat_support_16x16x16_f16acc) {
-        return 16;
-    }
-    if (f32acc ? device->coopmat_support_8x16x16_f32acc : device->coopmat_support_8x16x16_f16acc) {
-        return 8;
-    }
-    return 0;
+    return (f32acc ? device->coopmat_support_16x16x16_f32acc : device->coopmat_support_16x16x16_f16acc) ? 16 : 0;
 }
 
 static vk_fa_tuning_params get_fa_tuning_params_coopmat1(const vk_device& device, uint32_t hsk, uint32_t hsv, uint32_t n_rows, uint32_t n_kv, ggml_type k_type, ggml_type v_type, bool f32acc, uint32_t qk_ratio = 0, bool allow_flip = false) {
@@ -1575,25 +1570,26 @@ vk_fa_tuning_params get_fa_tuning_params(const vk_device& device, uint32_t hsk, 
 
     // the merged verify tokens (see ggml_vk_fa_nvidia_verify_cm1)
     if (path == FA_COOPMAT2 && n_rows > 8 && n_rows <= 16 && ggml_vk_fa_nvidia_verify_cm1(device, hsk, hsv, k_type, v_type)) {
-        path = FA_COOPMAT1;
-        const vk_fa_tuning_params params = get_fa_tuning_params_coopmat1(device, hsk, hsv, n_rows, n_kv, k_type, v_type, f32acc);
-        if (ggml_vk_fa_cm1_m(device, f32acc) == 0 || !ggml_vk_flash_attn_coopmat_shmem_support(device, params, hsk, hsv, f32acc, k_type, v_type)) {
-            path = FA_COOPMAT2;
+        const bool shape_ok = (f32acc && device->coopmat_support_16x16x16_f32acc) ||
+                              (!f32acc && device->coopmat_support_16x16x16_f16acc);
+        const vk_fa_tuning_params params = get_fa_tuning_params_coopmat1(device, hsk, hsv, n_rows, n_kv, k_type, v_type, f32acc, qk_ratio, allow_flip);
+        if (shape_ok && ggml_vk_flash_attn_coopmat_shmem_support(device, params, hsk, hsv, f32acc, k_type, v_type)) {
+            path = FA_COOPMAT1;
         }
+    }
+
+    // Intel Xe2, decode/verify (GQA heads only, n_rows <= 4): coopmat1 uses a 16-row tile for 4 rows. For these
+    // quantized K types the scalar shader is faster. Arc Pro B50, kv=20736, 1/2/3 tokens, us:
+    // q4_1 682/1278/1846 -> 537/909/1293, q5_1 773/1466/2104 -> 652/1200/1847, q4_0 711/1333/1937 -> 680/1133/1557.
+    // f16, q8_0, q5_0 and iq4_nl stay on coopmat1 (f16 is the same on both, the others are 10-20% slower on scalar).
+    if (path == FA_COOPMAT1 && n_rows <= 4 && device->vendor_id == VK_VENDOR_ID_INTEL &&
+            device->architecture == vk_device_architecture::INTEL_XE2 &&
+            (k_type == GGML_TYPE_Q4_0 || k_type == GGML_TYPE_Q4_1 || k_type == GGML_TYPE_Q5_1)) {
+        path = FA_SCALAR;
     }
 
     // scalar is faster than coopmat when N==1
     if ((n_rows == 1 || ggml_vk_fa_nvidia_decode_256(device, hsk, hsv, n_rows)) && (path == FA_COOPMAT1 || path == FA_COOPMAT2)) {
-        path = FA_SCALAR;
-    }
-
-    // Intel Xe2, decode/verify (GQA heads only, n_rows <= 4): coopmat1 uses a 16-row tile for 4 rows. For these
-    // K types the scalar shader is faster. Arc Pro B50, kv=20736, 1/2/3 tokens, us:
-    // f16 702/1312/1793 -> 587/1019/1401, q4_1 682/1278/1846 -> 537/909/1293, q5_1 773/1466/2104 -> 652/1200/1847,
-    // q4_0 711/1333/1937 -> 680/1133/1557. q8_0, q5_0 and iq4_nl stay on coopmat1 (scalar is 10-20% slower there).
-    if (path == FA_COOPMAT1 && n_rows <= 4 && device->vendor_id == VK_VENDOR_ID_INTEL &&
-            device->architecture == vk_device_architecture::INTEL_XE2 &&
-            (k_type == GGML_TYPE_F16 || k_type == GGML_TYPE_Q4_0 || k_type == GGML_TYPE_Q4_1 || k_type == GGML_TYPE_Q5_1)) {
         path = FA_SCALAR;
     }
 
@@ -1621,7 +1617,8 @@ vk_fa_pipeline_state get_fa_pipeline_state(const vk_device& device, const vk_fa_
                      (use_sparse        ? 16 : 0) |
                      (params.q_in_regs  ? 32 : 0) |
                      (params.flip       ? 64 : 0) |
-                     (params.flip_direct ? 128 : 0);
+                     (params.flip_direct ? 128 : 0) |
+                     (device->vendor_id == VK_VENDOR_ID_AMD ? 256 : 0);
 
     const uint32_t subgroup_size = params.disable_subgroups ? 0 : params.subgroup_size;
 
@@ -3538,19 +3535,8 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
         rm_stdq = 2;
         rm_stdq_int = 2;
     } else if (device->vendor_id == VK_VENDOR_ID_NVIDIA && device->architecture != vk_device_architecture::NVIDIA_PRE_TURING) {
-        // RTX 3090, iq4_xs 17408 x 5120 (8 matrices from VRAM): 653 -> 718 GB/s; Qwen3.8-27B UD-IQ4_XS tg128 37.3 -> 38.7
+        // RTX 3090, iq4_xs 17408 x 5120 (8 matrices from VRAM): 653 -> 718 GB/s
         rm_stdq_int = 2;
-    }
-    // Experimental: override the number of K rows processed per shader for k-quants and IQ types.
-    if (const char * env = getenv("GGML_VK_RM_KQ")) {
-        const int val = atoi(env);
-        if (val >= 1 && val <= 4) {
-            rm_kq = (uint32_t) val;
-            // note: GGML_LOG_INFO is not visible in the server log at shader-load time
-            fprintf(stderr, "%s: rm_kq overridden to %d via GGML_VK_RM_KQ\n", __func__, val);
-        } else {
-            GGML_LOG_WARN("%s: invalid GGML_VK_RM_KQ value '%s' (expected 1..4), ignoring\n", __func__, env);
-        }
     }
     const bool is_rdna3_or_4 = device->vendor_id == VK_VENDOR_ID_AMD && (device->architecture == AMD_RDNA3 || device->architecture == AMD_RDNA4);
     // RDNA3/4 and NVIDIA except pre-Turing: use 4 rows for MUL_MAT_ID MMVQ.
@@ -5114,6 +5100,31 @@ vk_device ggml_vk_get_device(size_t idx) {
         device->subgroup_size = subgroup_props.subgroupSize;
         device->subgroup_size_log2 = uint32_t(log2f(float(device->subgroup_size)));
         device->uma = device->properties.deviceType == vk::PhysicalDeviceType::eIntegratedGpu;
+
+        // Without resizable BAR the host-visible VRAM window is small (typically 256 MiB). Drivers
+        // (e.g. ANV on xe) still hand out allocations from that memory type past the window by
+        // placing them in system memory, so later compute buffers end up being read over PCIe
+        // (catastrophic on Thunderbolt eGPUs). Only use host-visible vidmem when it covers most of VRAM.
+        if (!device->uma && !device->disable_host_visible_vidmem && getenv("GGML_VK_ALLOW_SMALL_BAR_VIDMEM") == nullptr) {
+            const vk::PhysicalDeviceMemoryProperties mem_props = device->physical_device.getMemoryProperties();
+            vk::DeviceSize vram = 0, bar = 0;
+            for (uint32_t i = 0; i < mem_props.memoryHeapCount; i++) {
+                if (mem_props.memoryHeaps[i].flags & vk::MemoryHeapFlagBits::eDeviceLocal) {
+                    vram = std::max(vram, mem_props.memoryHeaps[i].size);
+                }
+            }
+            const vk::MemoryPropertyFlags bar_flags = vk::MemoryPropertyFlagBits::eDeviceLocal | vk::MemoryPropertyFlagBits::eHostVisible;
+            for (uint32_t i = 0; i < mem_props.memoryTypeCount; i++) {
+                if ((mem_props.memoryTypes[i].propertyFlags & bar_flags) == bar_flags) {
+                    bar = std::max(bar, mem_props.memoryHeaps[mem_props.memoryTypes[i].heapIndex].size);
+                }
+            }
+            if (bar > 0 && bar < vram / 2) {
+                device->disable_host_visible_vidmem = true;
+                GGML_LOG_INFO("ggml_vulkan: %s: small BAR (%zu MiB of %zu MiB VRAM host-visible), not using host-visible vidmem\n",
+                              device->properties.deviceName.data(), (size_t) (bar / (1024*1024)), (size_t) (vram / (1024*1024)));
+            }
+        }
         device->rebar = ggml_vk_has_rebar(device->physical_device);
         // Without resizable BAR the host-visible VRAM window is small (typically 256 MiB). Drivers
         // (e.g. ANV on xe) still hand out allocations from that memory type past the window by
@@ -9618,7 +9629,8 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
                                 (!ctx->device->coopmat2 || cm2_dequant_kv || HSK > 256) &&
                                 // Intel Xe1 regresses, see PR 25494
                                 (ctx->device->vendor_id != VK_VENDOR_ID_INTEL ||
-                                 (ctx->device->coopmat_support && ctx->device->architecture != vk_device_architecture::INTEL_XE1));
+                                 (ctx->device->coopmat_support && ctx->device->architecture != vk_device_architecture::INTEL_XE1)) &&
+                                (!ctx->device->coopmat2 || cm2_dequant_kv);
     // keys per chunk of the f16 scratch, 0: all of KV at once
     uint32_t kv_chunk = 0;
     if (use_dequant_kv) {
@@ -9628,7 +9640,7 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
                               mask->nb[1] == (size_t) nem0 * sizeof(ggml_fp16_t) &&
                               get_fa_tuning_params(ctx->device, HSK, HSV, 512, KV,
                                                    kv_raw_strided ? k->type : GGML_TYPE_F16,
-                                                   kv_raw_strided ? v->type : GGML_TYPE_F16, f32acc).path == FA_SCALAR;
+                                                   kv_raw_strided ? v->type : GGML_TYPE_F16, f32acc, qk_ratio).path == FA_SCALAR;
         const uint64_t bytes_per_key = ((uint64_t) HSK * nek2 + (v_view_of_k ? 0 : (uint64_t) HSV * nev2)) * kv_scratch_ts;
         const uint64_t split_slot_bytes = ((uint64_t) HSV * ne1 * sizeof(float) + ne1 * sizeof(float) * 2) * ne2 * ne3;
         use_dequant_kv = ggml_vk_fa_scratch_plan(ctx, KV, bytes_per_key, split_slot_bytes, chunk_ok, &kv_chunk);
@@ -9652,28 +9664,18 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
 
     tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, N, KV, k_type_eff, v_type_eff, f32acc, qk_ratio);
 
-    // The GQA shader keeps all gqa_ratio rows of a token in one block of rows (i == 0). max_gqa comes from the
-    // 512-row tuning, and the tuning for the gqa_ratio rows can pick fewer block rows (e.g. the fp32 16x16 prefill
-    // tile vs 4 rows for a short KV on NVIDIA Pascal): the rows past the first block would never be computed.
-    if (gqa_ratio > 1 && tuning_params.block_rows < N) {
-        gqa_ratio = 1;
-        N = (uint32_t)neq1;
-        workgroups_y *= qk_ratio;
-        tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, N, KV, k_type_eff, v_type_eff, f32acc);
-    }
-
     // GQA with a few tokens (e.g. MTP verify): the scalar shader can put gqa_T tokens x gqa_ratio heads into one
     // workgroup, so the tokens share the K/V reads instead of each token reading the whole KV cache.
     // RTX 2080 Ti, kv=20736, 2 tokens, us: f16 395 -> 219, q8_0 409 -> 305, q4_0 415 -> 245.
-    // Not used on coopmat1 paths, and not on Intel: on Arc Pro B50 the merged scalar tile is slower than separate
-    // tokens for most K types (q8_0 2 tokens 1.4 -> 3.4 ms). GGML_VK_FA_GQA_TOKENS caps gqa_T (1 disables).
-    static const uint32_t fa_gqa_tokens = [] {
-        const char * env = getenv("GGML_VK_FA_GQA_TOKENS");
-        return env ? (uint32_t) std::max(1, atoi(env)) : 8u;
-    }();
-    if (gqa_ratio > 1 && neq1 > 1 && fa_gqa_tokens > 1 && tuning_params.path != FA_COOPMAT1 &&
-            ctx->device->vendor_id != VK_VENDOR_ID_INTEL &&
-            !(mask && ggml_get_op_params_i32(dst, 4) > 0)) {
+    // Not used on coopmat1 paths, and not on Intel: on Arc Pro B50 the merged scalar tile is slower than separate tokens
+    // for most K types (q8_0 2 tokens 1.4 -> 3.4 ms).
+    constexpr uint32_t fa_gqa_tokens = 8;
+    // Not for q5_1 where coopmat2 would be replaced by the scalar tile: the scalar q5_1 dequantization is the most
+    // expensive of the types, and without a tuned tile the merged tile loses to coopmat2 (RTX 3090, hd256 gqa 4,
+    // kv 20736, 2 / 3 tokens, us: q5_1 292 / 508 -> 360 / 574, while q8_0 261 / 386 -> 161 / 294).
+    const bool fa_gqa_q51_cm2 = tuning_params.path == FA_COOPMAT2 && (k_type_eff == GGML_TYPE_Q5_1 || v_type_eff == GGML_TYPE_Q5_1);
+    if (gqa_ratio > 1 && neq1 > 1 && tuning_params.path != FA_COOPMAT1 && ctx->device->vendor_id != VK_VENDOR_ID_INTEL &&
+            !fa_gqa_q51_cm2 && !(mask && ggml_get_op_params_i32(dst, 4) > 0)) {
         uint32_t gqa_T = std::min<uint32_t>(std::min<uint32_t>(neq1, fa_gqa_tokens), std::max(1u, 8u / gqa_ratio));
         if (gqa_T > 1) {
             // all gqa_T * gqa_ratio rows have to fit into one block of rows
@@ -9695,18 +9697,18 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
     // Arc Pro B50, kv=20736, head 256, GQA 4, 2 / 3 tokens, us: q8_0 1220/1805 -> 722/743, q4_0 1247/1689 -> 698/724,
     // q4_1 1020/1526 -> 666/682, q5_0 1449/2206 -> 837/860, q5_1 1168/1843 -> 764/783, iq4_nl 1211/1837 -> 727/744.
     // NVIDIA: only where coopmat1 is the faster verify path (ggml_vk_fa_nvidia_verify_cm1).
-    if (gqa_ratio > 1 && neq1 > 1 && fa_gqa_tokens > 1 && ((ctx->device->vendor_id == VK_VENDOR_ID_INTEL &&
+    if (gqa_ratio > 1 && neq1 > 1 && ((ctx->device->vendor_id == VK_VENDOR_ID_INTEL &&
             ctx->device->architecture == vk_device_architecture::INTEL_XE2) ||
             (gqa_ratio > 4 && ggml_vk_fa_nvidia_verify_cm1(ctx->device, HSK, HSV, k_type_eff, v_type_eff))) &&
             !(mask && ggml_get_op_params_i32(dst, 4) > 0)) {
         uint32_t gqa_T = std::min<uint32_t>(neq1, fa_gqa_tokens);
-        vk_fa_tuning_params merged = get_fa_tuning_params(ctx->device, HSK, HSV, gqa_T * gqa_ratio, KV, k_type_eff, v_type_eff, f32acc);
+        vk_fa_tuning_params merged = get_fa_tuning_params(ctx->device, HSK, HSV, gqa_T * gqa_ratio, KV, k_type_eff, v_type_eff, f32acc, qk_ratio);
         if (merged.path == FA_COOPMAT1) {
             gqa_T = std::min(gqa_T, merged.block_rows / gqa_ratio);
             if (gqa_T > 1) {
                 N = gqa_T * gqa_ratio;
                 workgroups_x = CEIL_DIV((uint32_t) neq1, gqa_T);
-                tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, N, KV, k_type_eff, v_type_eff, f32acc);
+                tuning_params = get_fa_tuning_params(ctx->device, HSK, HSV, N, KV, k_type_eff, v_type_eff, f32acc, qk_ratio);
             }
         }
     }
@@ -9798,6 +9800,9 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
                         && (ctx->device->architecture != vk_device_architecture::AMD_GCN || HSK > 256 || HSV > 256);
     vk_fa_pipeline_state fa_pipeline_state = get_fa_pipeline_state(ctx->device, tuning_params, HSK, HSV, aligned, f32acc,
                                                                    mask != nullptr, use_mask_opt, logit_softcap != 0, use_sparse, k_type_eff, v_type_eff);
+    if (kv_chunk != 0) {
+        fa_pipeline_state.flags |= 512; // KV_CHUNK_MODE in flash_attn_base.glsl
+    }
 
     vk_pipeline pipeline = nullptr;
 
@@ -9809,9 +9814,10 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
     bool xe_fa_opt = false;
     bool xe_fa_use_2phases = false;
     bool xe_fa_supported_platform = vk_dev->xe_fa_support && vk_dev->properties.deviceID != 0xFD80 && vk_dev->properties.deviceID != 0xFD81;
-    bool xe_fa_supported_usage = !virtual_kv_heads && neq0 % 32 == 0 && nev0 % 16 == 0 && q->nb[1] > q->nb[2] && k->nb[1] > k->nb[2] && v->nb[1] > v->nb[2] && mask != nullptr &&
-                                 !use_sparse && max_bias == 0.0f && logit_softcap == 0.0f && tensor_aligned_with(k, 16u) && tensor_aligned_with(v, 16u);
-    bool xe_fa_supported_dtype = q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16 &&
+    bool xe_fa_supported_usage = !virtual_kv_heads && neq0 % 32 == 0 && nev0 % 16 == 0 && mask != nullptr && !use_sparse && max_bias == 0.0f && logit_softcap == 0.0f &&
+                                 (use_dequant_kv ? (HSK % 8) == 0 && (HSV % 8) == 0 : tensor_aligned_with(k, 16u) && tensor_aligned_with(v, 16u));
+    // the f16 scratch is a plain f16 K/V, so the Xe kernel can read it too
+    bool xe_fa_supported_dtype = q->type == GGML_TYPE_F32 && k_type_eff == GGML_TYPE_F16 && v_type_eff == GGML_TYPE_F16 &&
                                  mask != nullptr && mask->type == GGML_TYPE_F16;
     xe_fa_opt = xe_fa_supported_platform && xe_fa_supported_usage && xe_fa_supported_dtype;
     std::pair<vk_pipeline, vk_pipeline> xe_fa_pipeline_dual_phases = { nullptr , nullptr };
@@ -9906,54 +9912,45 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
     const uint32_t Br = fa_pipeline_state.Br;
     const uint32_t Bc = fa_pipeline_state.Bc;
 
-    // Target number of workgroups per shader core for split_k. With few rows (decode/verify) the
-    // grid is tiny and a long KV split into only ~2 workgroups per core leaves the GPU latency-bound
-    // (Arc B50: low-batch FA 2-3x faster with 16). Splits are kept >= fa_min_kv_per_split keys long,
-    // so short contexts keep the old split. Overrides: GGML_VK_FA_WG_PER_CORE, GGML_VK_FA_MIN_KV_SPLIT.
-    static const int fa_wg_per_core_env = [] {
-        const char * env = getenv("GGML_VK_FA_WG_PER_CORE");
-        return env ? std::max(1, atoi(env)) : 0;
-    }();
-    static const int fa_min_kv_per_split_env = [] {
-        const char * env = getenv("GGML_VK_FA_MIN_KV_SPLIT");
-        return env ? std::max(1, atoi(env)) : 0;
-    }();
-    // Intel Xe2 (Arc Pro B50, kv=20736): shorter splits help every K type by 9-17%, and coopmat1 also wants more
-    // workgroups (32 per core), e.g. q8_0 1/2/3 tokens 731/1361/2021 -> 664/1199/1789 us.
-    const bool fa_xe2 = ctx->device->vendor_id == VK_VENDOR_ID_INTEL && ctx->device->architecture == INTEL_XE2;
-    // NVIDIA Pascal (GTX 1080 Ti, decode): 16 per core only pays off with 2-4 heads per KV head and quantized K with
-    // hsk >= 256 (Qwen3.5 q4_0 kv=20736: 902 -> 397 us) or hsk >= 512. Otherwise 4 is best with up to 4 heads per
-    // KV head or hsk == 128 (8 from kv >= 8192: Qwen3-14B gqa5 tg64@d15k 20.7 -> 21.4 t/s), and the old 2 for the rest:
-    // gpt-oss hd64 gqa8 q8_0 kv=7680 263 -> 195 us, hd512 gqa1 1.4x.
-    uint32_t fa_wg_per_core_default = (fa_xe2 && tuning_params.path == FA_COOPMAT1) ? 32u : 16u;
+    // Target number of workgroups per shader core for split_k. NVIDIA Pascal (GTX 1080 Ti, decode): more than 2 per core
+    // only pays off with 2-4 heads per KV head and quantized K with hsk >= 256 (Qwen3.5 q4_0 kv=20736: 902 -> 397 us,
+    // 16 per core) or hsk >= 512. Otherwise 4 is best with up to 4 heads per KV head or hsk == 128 (8 from kv >= 8192:
+    // Qwen3-14B gqa5 tg64@d15k 20.7 -> 21.4 t/s), and 2 for the rest: gpt-oss hd64 gqa8 q8_0 kv=7680 263 -> 195 us,
+    // hd512 gqa1 1.4x.
+    uint32_t fa_wg_per_core = 2;
     if (ctx->device->architecture == vk_device_architecture::NVIDIA_PRE_TURING) {
         const bool k_quant = ggml_is_quantized(k_type_eff);
         if (qk_ratio > 1 && qk_ratio <= 4 && ((k_quant && HSK >= 256) || HSK >= 512)) {
-            fa_wg_per_core_default = 16u;
+            fa_wg_per_core = 16;
         } else if (HSK == 128) {
-            fa_wg_per_core_default = KV >= 8192 ? 8u : 4u;
+            fa_wg_per_core = KV >= 8192 ? 8 : 4;
         } else if (qk_ratio <= 4 && HSK <= 256) {
-            fa_wg_per_core_default = 4u;
-        } else {
-            fa_wg_per_core_default = 2u;
+            fa_wg_per_core = 4;
         }
     }
-    // NVIDIA hd256 decode tile (see get_fa_tuning_params_scalar): RTX 3090 kv 33280 gqa 6 iq4_nl 195 -> 175 us with 4
-    if (tuning_params.path == FA_SCALAR && ggml_vk_fa_nvidia_decode_256(ctx->device, HSK, HSV, Br) && Br == N) {
-        fa_wg_per_core_default = 4u;
+
+    // Intel Xe2 (Arc Pro B50, decode/verify with kv=20736): the grid of a few rows is tiny and a long KV split into only
+    // ~2 workgroups per core leaves the GPU latency-bound: 16 per core (32 for coopmat1) is 2-3x faster, with splits of at
+    // least 128 keys. e.g. q8_0 1/2/3 tokens 731/1361/2021 -> 664/1199/1789 us against 16 per core and 256 keys.
+    // Decode/verify only: a prefill grid is large enough, and more splits only add reduce work (MLA q8_0 prefill +5%).
+    const bool fa_xe2 = ctx->device->vendor_id == VK_VENDOR_ID_INTEL && ctx->device->architecture == INTEL_XE2 && N <= 4;
+    if (fa_xe2) {
+        fa_wg_per_core = tuning_params.path == FA_COOPMAT1 ? 32u : 16u;
     }
-    // the merged coopmat1 verify: 1 or 2 per core, 16: iq4_nl 251 -> 231 us
-    if (tuning_params.path == FA_COOPMAT1 && ctx->device->vendor_id == VK_VENDOR_ID_NVIDIA &&
-            ggml_vk_fa_nvidia_verify_cm1(ctx->device, HSK, HSV, k_type_eff, v_type_eff)) {
-        fa_wg_per_core_default = 2u;
-    }
-    const uint32_t fa_wg_per_core = fa_wg_per_core_env ? (uint32_t) fa_wg_per_core_env : fa_wg_per_core_default;
-    const uint32_t fa_min_kv_per_split = fa_min_kv_per_split_env ? (uint32_t) fa_min_kv_per_split_env :
-                                         fa_xe2 ? 128u : 256u;
+    const uint32_t fa_min_kv_per_split = 128u;
 
     if (!xe_fa_opt) {
         GGML_ASSERT(Br == pipeline->wg_denoms[0]);
     }
+    // NVIDIA hd256 decode tile (see get_fa_tuning_params_scalar): RTX 3090 kv 33280 gqa 6 iq4_nl 195 -> 175 us with 4
+    const bool fa_nv256 = tuning_params.path == FA_SCALAR && ggml_vk_fa_nvidia_decode_256(ctx->device, HSK, HSV, Br) && Br == N;
+    if (fa_nv256) {
+        fa_wg_per_core = 4;
+    }
+    // AMD RDNA2 hd256 decode tile (see get_fa_tuning_params_scalar): Br == N rows, so 5-8 verify tokens give more
+    // workgroups_x than Br; the KV must be split anyway or a long KV runs on a few workgroups
+    const bool fa_rdna2_256 = tuning_params.path == FA_SCALAR && ctx->device->vendor_id == VK_VENDOR_ID_AMD &&
+                              ctx->device->architecture == AMD_RDNA2 && HSK == 256 && HSV == 256 && Br == N && N >= 4 && N <= 8;
     const uint32_t Tr = CEIL_DIV(N, Br);
 
     // Try to use split_k when KV is large enough to be worth the overhead.
@@ -9962,19 +9959,27 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
         split_kv = (uint32_t)n_kv_max;
         const uint32_t total_blocks = CEIL_DIV((uint32_t)n_kv_max, Bc);
         const uint32_t base_wgs = (gqa_ratio > 1 ? workgroups_x : Tr) * workgroups_y * workgroups_z;
-        if (base_wgs < shader_core_count * 2) {
-            split_k = shader_core_count * 2 / base_wgs;
+        if (base_wgs < shader_core_count * fa_wg_per_core) {
+            split_k = shader_core_count * fa_wg_per_core / base_wgs;
         }
         split_k = std::max(1u, std::min(split_k, total_blocks));
         // Match the shader's per-split block count so no split is empty.
         const uint32_t per_blocks = CEIL_DIV(total_blocks, split_k);
         split_k = CEIL_DIV(total_blocks, per_blocks);
-    } else {
-        uint32_t base_wgs = 0;
-        if (gqa_ratio > 1 && workgroups_x <= Br) {
-            base_wgs = workgroups_x * workgroups_y * workgroups_z;
-        } else if (gqa_ratio <= 1) {
-            base_wgs = Tr * workgroups_y * workgroups_z;
+    } else if (gqa_ratio > 1 && (workgroups_x <= Br || fa_nv256 || fa_rdna2_256)) {
+        split_k = shader_core_count * fa_wg_per_core / (workgroups_x * workgroups_y * workgroups_z);
+    } else if (gqa_ratio <= 1) {
+        uint32_t total_wgs_no_split = Tr * workgroups_y * workgroups_z;
+        if (total_wgs_no_split < shader_core_count * fa_wg_per_core) {
+            split_k = shader_core_count * fa_wg_per_core / total_wgs_no_split;
+        }
+    }
+
+    if (fa_xe2 && !use_sparse) {
+        const uint32_t base_wgs = (gqa_ratio > 1 ? workgroups_x : Tr) * workgroups_y * workgroups_z;
+        if (base_wgs > 0 && base_wgs < shader_core_count * fa_wg_per_core) {
+            const uint32_t split_k_wide = std::min(shader_core_count * fa_wg_per_core / base_wgs, KV / fa_min_kv_per_split);
+            split_k = std::max(split_k, split_k_wide);
         }
         if (base_wgs > 0) {
             // previous behavior: ~2 workgroups per core
@@ -10308,11 +10313,11 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
         ctx->prealloc_x_need_sync = true;
     } else if (xe_fa_opt) {
         uint32_t head_stride_q = uint32_t(nbq2 / ggml_type_size(q->type));
-        uint32_t head_stride_k = uint32_t(nbk2 / ggml_type_size(k->type));
-        uint32_t head_stride_v = uint32_t(nbv2 / ggml_type_size(v->type));
+        uint32_t head_stride_k = uint32_t(nbk2_eff / ggml_type_size(k_type_eff));
+        uint32_t head_stride_v = uint32_t(nbv2_eff / ggml_type_size(v_type_eff));
         uint32_t batch_stride_q = uint32_t(nbq3 / ggml_type_size(q->type));
-        uint32_t batch_stride_k = uint32_t(nbk3 / ggml_type_size(k->type));
-        uint32_t batch_stride_v = uint32_t(nbv3 / ggml_type_size(v->type));
+        uint32_t batch_stride_k = uint32_t(nbk3_eff / ggml_type_size(k_type_eff));
+        uint32_t batch_stride_v = uint32_t(nbv3_eff / ggml_type_size(v_type_eff));
         uint32_t batch_stride_o = uint32_t(nb3 / ggml_type_size(dst->type));
 
         vk_xe_fa_push_constants pc_xe_fa = { (uint32_t)neq1, (uint32_t)neq2, (uint32_t)neq3,
@@ -10408,26 +10413,23 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
 // MLA decode (one KV head, e.g. GLM-4.7-Flash: 20 heads, 576/512) has more heads per KV head than a block of rows holds,
 // so no GQA block formed and every head read the whole K/V cache. The heads are split into the fewest groups that fit a
 // block, and each group is a virtual KV head (stride 0) that reads the same K/V: the cache is read `groups` times instead
-// of once per head. Arc Pro B50, kv 32768, 20 heads, f16 / q8_0 / iq4_nl, us: see docs-dev/llama-server-perf/b50-results.md.
-// GGML_VK_FA_MLA_SPLIT: 0 off, 1 on (default on Intel Xe2, opt-in elsewhere until measured).
+// of once per head. Arc Pro B50, kv 32768, 20 heads, us: f16 3051 -> 1297, q8_0 2816 -> 1863, iq4_nl 3397 -> 1685.
+// On by default on AMD only (RX 6900 XT, GLM-4.7-Flash tg64 @ d16384: f16 50.0 -> 53.0, q8_0 41.0 -> 46.2 t/s; no effect on
+// NVIDIA). The Xe FA kernel does not take virtual heads, so on Intel Xe2 an f16 cache is 6x slower with it (kv 32768,
+// nb 1: 2.4 -> 14.4 ms) and q8_0 2x slower. GGML_VK_FA_MLA_SPLIT=1 forces it on, =0 off.
 void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask, const ggml_tensor * sinks, ggml_tensor * dst) {
     static const int mla_split_env = [] {
         const char * env = getenv("GGML_VK_FA_MLA_SPLIT");
         return env ? atoi(env) : -1;
     }();
-    const bool mla_split_on = mla_split_env >= 0 ? mla_split_env != 0 :
-        (ctx->device->vendor_id == VK_VENDOR_ID_INTEL && ctx->device->architecture == vk_device_architecture::INTEL_XE2);
+    const bool mla_split_on = mla_split_env > 0 || (mla_split_env < 0 && ctx->device->vendor_id == VK_VENDOR_ID_AMD);
     if (mla_split_on && k->ne[2] == 1 && v->ne[2] == 1 && q->ne[1] <= 8 && q->ne[2] > 1 && (!mask || mask->ne[2] <= 1) &&
             k->ne[3] == q->ne[3] && v->ne[3] == q->ne[3]) {
         const bool f32acc = !ctx->device->fp16 || !ggml_vk_prec_allows_f16acc(ggml_prec_get_acc(dst)) || k->type == GGML_TYPE_BF16;
-        const uint32_t max_gqa = std::min(get_fa_tuning_params(ctx->device, k->ne[0], v->ne[0], 512, k->ne[1], k->type, v->type, f32acc).block_rows, 32u);
+        const uint32_t max_gqa = std::min(get_fa_tuning_params(ctx->device, k->ne[0], v->ne[0], 512, k->ne[1], k->type, v->type, f32acc, (uint32_t) (q->ne[2] / k->ne[2])).block_rows, 32u);
         const uint32_t heads = (uint32_t) q->ne[2];
         if (heads > max_gqa) {
-            static const uint32_t min_groups = [] {
-                const char * env = getenv("GGML_VK_FA_MLA_GROUPS");
-                return env ? (uint32_t) std::max(2, atoi(env)) : 2u;
-            }();
-            for (uint32_t groups = min_groups; groups <= heads; ++groups) {
+            for (uint32_t groups = 2; groups <= heads; ++groups) {
                 if (heads % groups == 0 && heads / groups <= max_gqa) {
                     ggml_tensor k_virtual = *k;
                     ggml_tensor v_virtual = *v;
@@ -10592,6 +10594,15 @@ static vk_pipeline ggml_vk_float_pipeline(const vk_pipeline (&pipelines)[3], con
         return nullptr;
     }
     return pipelines[ggml_vk_float_type_idx(dst->type)];
+}
+
+// pool_1d over large non-overlapping windows (the row max of build_amax_src1_f16): one workgroup per output.
+// RTX 3090, MoE decode: 19.7 us per op with one invocation per output.
+static bool ggml_vk_pool1d_use_reduce(const ggml_tensor * dst) {
+    const int32_t k0 = dst->op_params[1];
+    const int32_t s0 = dst->op_params[2];
+    const int32_t p0 = dst->op_params[3];
+    return p0 == 0 && k0 == s0 && k0 >= 64;
 }
 
 static vk_pipeline ggml_vk_op_get_pipeline(ggml_backend_vk_context * ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * src2, const ggml_tensor * dst, ggml_op op) {
@@ -15461,7 +15472,9 @@ static bool ggml_backend_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_ba
             static constexpr size_t min_staged_size = 1024 * 1024;
             const bool dst_device_local = (dst_buf->memory_property_flags & vk::MemoryPropertyFlagBits::eDeviceLocal) &&
                                           !ctx->device->uma;
-            if (backend_src->iface.synchronize == nullptr && dst_device_local && ggml_nbytes(src) >= min_staged_size) {
+            // only where the synchronous copy would write with the CPU into host-visible device memory
+            const bool dst_host_visible = (dst_buf->memory_property_flags & vk::MemoryPropertyFlagBits::eHostVisible) != vk::MemoryPropertyFlags{};
+            if (backend_src->iface.synchronize == nullptr && dst_device_local && dst_host_visible && ggml_nbytes(src) >= min_staged_size) {
                 ggml_backend_vk_set_tensor_async(backend_dst, dst, src->data, 0, ggml_nbytes(src));
                 return true;
             }

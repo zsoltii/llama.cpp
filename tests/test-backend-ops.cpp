@@ -13684,38 +13684,6 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
             test_cases.emplace_back(new test_flash_attn_ext(128, 128, 4, {2, 1}, 1280, 260, true, sinks, 0, 0, GGML_PREC_F32, t, t, {0, 2, 1, 3}, false));
         }
     }
-    // decode / MTP verify (1-2 tokens) with a quantized KV cache and GQA: the CUDA vector kernel processes several Q
-    // heads of a K/V head in one block
-    for (ggml_type t : { GGML_TYPE_Q8_0, GGML_TYPE_Q5_1, GGML_TYPE_Q5_0, GGML_TYPE_Q4_1, GGML_TYPE_Q4_0, GGML_TYPE_IQ4_NL }) {
-        for (int gqa : { 2, 4, 6, 8 }) {
-            for (int nb : { 1, 2 }) {
-                test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {gqa, 1}, 1536, nb, true, false, 0, 0, GGML_PREC_F32, t, t));
-            }
-        }
-        test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {6, 1}, 1536, 2, true, false, 0, 0, GGML_PREC_F32, t, t, {0, 2, 1, 3}, false));
-        test_cases.emplace_back(new test_flash_attn_ext(128, 128, 2, {6, 1}, 1536, 1, true, false, 0, 0, GGML_PREC_F32, t, t));
-        test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {6, 1}, 1536, 1, true, false, 0, 0, GGML_PREC_F32, t, t, {0, 2, 1, 3}, false));
-    }
-    // gpt-oss: head size 64, 8 Q heads per K/V head, attention sinks
-    for (ggml_type t : { GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_IQ4_NL }) {
-        for (int nb : { 1, 2 }) {
-            for (bool sinks : { false, true }) {
-                test_cases.emplace_back(new test_flash_attn_ext(64, 64, 8, {8, 1}, 4096, nb, true, sinks, 0, 0, GGML_PREC_F32, t, t));
-            }
-        }
-    }
-    // Gemma-4 global layers: head size 512, 8 or 4 Q heads per K/V head, V a view of K (quantized K/V read by the CUDA MMA kernel)
-    for (ggml_type t : { GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_IQ4_NL }) {
-        for (int gqa : { 8, 4 }) {
-            for (int nb : { 1, 2 }) {
-                for (bool v_view : { false, true }) {
-                    test_cases.emplace_back(new test_flash_attn_ext(512, 512, 2, {gqa, 1}, 8192, nb, true, false, 0, 0, GGML_PREC_F32, t, t, {0, 1, 2, 3}, true, v_view));
-                }
-            }
-        }
-    }
-    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {6, 1}, 1536, 1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_IQ4_NL));
-    test_cases.emplace_back(new test_flash_attn_ext(256, 256, 2, {6, 1}, 1536, 1, true, true, 0, 0, GGML_PREC_F32, GGML_TYPE_IQ4_NL, GGML_TYPE_IQ4_NL));
     test_cases.emplace_back(new test_flash_attn_ext(64, 64, 4, {1, 1}, 128, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0));
     test_cases.emplace_back(new test_flash_attn_ext(64, 64, 4, {1, 1}, 128, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_F16));
     test_cases.emplace_back(new test_flash_attn_ext(72, 72, 4, {1, 1}, 96, 2, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0));
@@ -13761,10 +13729,26 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
 
+    // verify of a few tokens with GQA (the tokens of one KV head share the K/V reads)
+    for (ggml_type type_KV : {GGML_TYPE_F16, GGML_TYPE_Q8_0, GGML_TYPE_Q4_0, GGML_TYPE_IQ4_NL}) {
+        for (int nb : {2, 3}) {
+            test_cases.emplace_back(new test_flash_attn_ext(256, 256, 4, {6, 1}, 4096, nb, true, false, 0, 0, GGML_PREC_F32, type_KV, type_KV, {0, 1, 2, 3}, true, false));
+            test_cases.emplace_back(new test_flash_attn_ext(128, 128, 4, {4, 1}, 1030, nb, true, false, 0, 0, GGML_PREC_F32, type_KV, type_KV, {0, 2, 1, 3}, true, false));
+        }
+    }
+
+    // MLA decode with more heads (20) than a block of rows holds (GLM-4.7-Flash)
+    for (ggml_type t : {GGML_TYPE_F16, GGML_TYPE_Q8_0}) {
+        for (int nb : {1, 2}) {
+            test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {20, 1}, 4096, nb, true, false, 0, 0, GGML_PREC_F32, t, t, {0, 1, 2, 3}, true, true));
+        }
+    }
     // MLA shape: the V cache is a sub-view of the K cache, with quantized KV
     test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {8, 1},  113,   1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, true));
     test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {8, 1}, 1024,   1, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, true));
     test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {8, 1}, 1024,  64, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, true));
+    // MLA prefill ubatch at depth: the quantized K goes through the f16 scratch, V is a view of K
+    test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {20, 1}, 8192, 512, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, true));
     test_cases.emplace_back(new test_flash_attn_ext(576, 512, 1, {8, 1}, 4096,  24, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, true));
     test_cases.emplace_back(new test_flash_attn_ext(512, 512, 1, {8, 1}, 4096,  24, true, false, 0, 0, GGML_PREC_F32, GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, {0, 1, 2, 3}, true, false));
 

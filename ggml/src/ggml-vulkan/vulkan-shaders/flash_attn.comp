@@ -170,7 +170,7 @@ void main() {
 
     // KV chunk mode: continue from the O, L, M state of the previous chunk (the other split_k slot). The column
     // threads of a row are summed at the end, so only the first one starts from it.
-    if ((p.mask_n_head_log2 & KV_CHUNK_LOAD) != 0 && col_tid == 0) {
+    if (KV_CHUNK_MODE && (p.mask_n_head_log2 & KV_CHUNK_LOAD) != 0 && col_tid == 0) {
         const uint32_t prev_slot = 1 - split_k_index;
         [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {
             const uint global_row = i * Br + tile_row(r);
@@ -268,10 +268,11 @@ void main() {
                 if (max_mask <= NEG_FLT_MAX_OVER_2) {
                     continue;
                 }
-            } else if (SHMEM_STAGING == 0) {
+            } else if (MASK_SYNC && SHMEM_STAGING == 0) {
                 // The mask load above holds the subgroups of the workgroup together. Without it (and without
                 // K/V staging) they drift apart and each one reads K/V on its own: an all-zero causal mask made
-                // f16 prefill 3x slower on the RX 6900 XT (hd256, 33k keys).
+                // f16 prefill 3x slower on the RX 6900 XT (hd256, 33k keys). Only enabled on AMD: the barrier
+                // costs 5 % of the q8_0 prefill at 16k depth on the Intel Arc Pro B50.
                 barrier();
             }
         }
@@ -699,7 +700,7 @@ void main() {
 
     // If there is split_k, then the split_k resolve shader does the final
     // division by L. Store the intermediate O value and per-row m and L values.
-    if (p.k_num > 1 && (p.mask_n_head_log2 & KV_CHUNK_FINAL) == 0) {
+    if (p.k_num > 1 && !(KV_CHUNK_MODE && (p.mask_n_head_log2 & KV_CHUNK_FINAL) != 0)) {
         if (p.gqa_ratio > 1) {
             // note: O and Q have swapped coord 1,2.
             [[unroll]] for (uint32_t r = 0; r < rows_per_thread; ++r) {

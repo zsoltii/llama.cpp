@@ -2360,8 +2360,6 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
 
         bool user_synced = false;
 
-        const int64_t prof_t0 = sched->prof ? ggml_time_us() : 0;
-
         // copy the input tensors to the split backend
         // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
         for (int input_id = 0; input_id < split->n_inputs; input_id++) {
@@ -2377,19 +2375,6 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             struct ggml_tensor * input = split->inputs[input_id];
             if (ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
                 ggml_backend_sched_copy_input(sched, split, input, &user_synced);
-            }
-        }
-
-        int64_t prof_t1 = 0;
-        if (sched->prof) {
-            ggml_backend_synchronize(split_backend);
-            prof_t1 = ggml_time_us();
-            sched->prof_copy_us[split_backend_id] += prof_t1 - prof_t0;
-            for (int input_id = 0; input_id < split->n_inputs; input_id++) {
-                if (ggml_backend_sched_is_host_weight(split->inputs[input_id]) &&
-                    sched->hv_tensor_requires_copy[hash_id(split->inputs[input_id])]) {
-                    sched->prof_wbytes[split_backend_id] += ggml_nbytes(split->inputs[input_id]);
-                }
             }
         }
 
@@ -2463,11 +2448,6 @@ ggml_backend_sched_t ggml_backend_sched_new(
     struct ggml_backend_sched * sched = (ggml_backend_sched *) calloc(1, sizeof(struct ggml_backend_sched));
 
     sched->input_stage_disable = getenv("GGML_SCHED_SYNC_INPUTS") != NULL;
-    sched->prof = getenv("GGML_SCHED_PROF") != NULL;
-    for (int b = 0; sched->prof && b < n_backends; b++) {
-        // the backends may be freed before the scheduler
-        snprintf(sched->prof_names[b], sizeof(sched->prof_names[b]), "%s", ggml_backend_name(backends[b]));
-    }
 
     const char * GGML_SCHED_DEBUG = getenv("GGML_SCHED_DEBUG");
     sched->debug = GGML_SCHED_DEBUG ? atoi(GGML_SCHED_DEBUG) : 0;

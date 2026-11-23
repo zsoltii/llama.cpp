@@ -2,9 +2,11 @@
 #   hf download BAAI/bge-m3                                   # once, on the host
 #   docker compose -f .devops/bge-m3/compose.yaml --profile cuda   up -d
 #   docker compose -f .devops/bge-m3/compose.yaml --profile vulkan up -d
+#   docker compose -f .devops/bge-m3/compose.yaml --profile openvino up -d   # Intel GPU, BGE_OUTTYPE=f16 recommended
 # The convert service turns the hub cache into the GGUF once (offline, read-only input), the server waits for it.
 # HF_HUB_CACHE: the host hub cache (default ~/.cache/huggingface/hub). BGE_PORT: host port (default 127.0.0.1:8080).
-# GPU access needs nvidia-container-toolkit on the host (NVIDIA), or /dev/dri for AMD/Intel (vulkan, see README.md).
+# GPU access needs nvidia-container-toolkit on the host (NVIDIA), or /dev/dri for AMD/Intel (vulkan, openvino; RENDER_GID:
+# the host's render group, `getent group render | cut -d: -f3`, see README.md).
 
 x-hardening: &hardening
   read_only: true
@@ -43,7 +45,7 @@ services:
     environment:
       BGE_OUTTYPE: ${BGE_OUTTYPE:-f32}
       BGE_REVISION: ${BGE_REVISION:-main}
-    profiles: [ cuda, vulkan ]
+    profiles: [ cuda, vulkan, openvino ]
 
   bge-m3-cuda:
     <<: *server
@@ -64,6 +66,15 @@ services:
         reservations:
           devices: [ { driver: nvidia, count: 1, capabilities: [ gpu, graphics ] } ]
     profiles: [ vulkan ]
+
+  bge-m3-openvino:
+    <<: *server
+    image: llama-bge-m3:openvino
+    build: { context: ../.., dockerfile: .devops/bge-m3/openvino.Dockerfile }
+    devices: [ "/dev/dri:/dev/dri" ]
+    # the host render group (numeric, the image has none); 44 = video only fits hosts with world-accessible render nodes
+    group_add: [ "${RENDER_GID:-44}" ]
+    profiles: [ openvino ]
 
 volumes:
   bge-models:
