@@ -2360,6 +2360,8 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
 
         bool user_synced = false;
 
+        const int64_t prof_t0 = sched->prof ? ggml_time_us() : 0;
+
         // copy the input tensors to the split backend
         // the weights in host memory are copied last, so that the copy callback can read the other inputs of the split
         for (int input_id = 0; input_id < split->n_inputs; input_id++) {
@@ -2375,6 +2377,19 @@ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t s
             struct ggml_tensor * input = split->inputs[input_id];
             if (ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
                 ggml_backend_sched_copy_input(sched, split, input, &user_synced);
+            }
+        }
+
+        int64_t prof_t1 = 0;
+        if (sched->prof) {
+            ggml_backend_synchronize(split_backend);
+            prof_t1 = ggml_time_us();
+            sched->prof_copy_us[split_backend_id] += prof_t1 - prof_t0;
+            for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+                if (ggml_backend_sched_is_host_weight(split->inputs[input_id]) &&
+                    sched->hv_tensor_requires_copy[hash_id(split->inputs[input_id])]) {
+                    sched->prof_wbytes[split_backend_id] += ggml_nbytes(split->inputs[input_id]);
+                }
             }
         }
 
