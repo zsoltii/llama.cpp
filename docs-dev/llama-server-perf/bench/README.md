@@ -35,6 +35,8 @@ The model is always `unsloth/Qwen3.5-9B-MTP-GGUF:UD-Q4_K_XL`, and every server r
    ```
    The first run needs network access for the datasets. Later runs work offline (`HF_DATASETS_OFFLINE=1`).
 
+The per-card chains, A/B scripts for the upstream-PR branches, kernel sweeps and profiling helpers are in `docs-dev/bench-scripts/` (see its README).
+
 Results go to `$BENCH_OUT` (default `~/llama-bench-results`), never into the repo.
 
 ## Scripts
