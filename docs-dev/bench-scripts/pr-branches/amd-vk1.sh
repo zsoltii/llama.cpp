@@ -20,7 +20,7 @@ bench() { # label bin model args...
   l=$1; b=$2; m=$3; shift 3
   echo "### $l"; $b/llama-bench -m $m -ngl 99 -r 3 -o md "$@" 2>&1 | grep -E "^\|" | tail -n +3
 }
-for rep in 1 2; do
+for rep in $(seq 1 ${REPS:-2}); do
  for kv in f16 iq4_nl; do
   for mm in "9B:$M9" "14B:$M14" "27B:$M27"; do
     n=${mm%%:*}; m=${mm#*:}

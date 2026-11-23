@@ -79,7 +79,9 @@ Binaries: base builds `../llama.cpp-pr-vk-base/build-vk`, `../llama.cpp-upstream
 | `v3090-exp6.sh` | Row-limit experiment through a python patch of the source; showed that the limit was not the cause (N = gqa_ratio under GQA packing). |
 | `v3090-exp7.sh` | Verifies the hd256 split_k fix: micro nb 1-8 (f16/q8_0/iq4_nl), FLASH_ATTN_EXT tests, 9B pp2/4/8 f16/q8_0. |
 | `v3090-final.sh` | Final check of the recomposed `-vulkan`: tests, hd256 micro, 27B and 9B pp2/4/8 per KV type. |
-| `amd-vk1.sh` | RX 6900 XT, phase 1 (2026-11-23): combined `-vulkan` tests incl. KV-chunk mode, then base vs branch llama-bench on 9B/14B/27B (f16 and iq4_nl KV, d16384) and Gemma-26B/GLM MoE, 2 interleaved reps. |
+| `amd-vk1.sh` | RX 6900 XT, phase 1 (2026-11-23): combined `-vulkan` tests incl. KV-chunk mode, then base vs branch llama-bench on 9B/14B/27B (f16 and iq4_nl KV, d16384) and Gemma-26B/GLM MoE, `REPS` (default 2) interleaved reps. Also used as the final check of a recomposed branch (`REPS=1`). |
+| `amd-27b-pp8.sh` | RX 6900 XT bisect of the Qwen3.8-27B pp8 @d16384 regression (f16 and iq4_nl KV): base vs combined vs each candidate topic branch (checkout + build in `llama.cpp-pr-vkc`, interleaved, -r 3). Found `fa-rdna2-tiles` (-8 % / -12 %). Pitfall: `build()` returns the rc of `echo`, so a failed checkout (wrong branch name) silently re-measures the previous tip. |
+| `amd-rdna2-split-fix.sh` | Verifies the RDNA2 hd256 decode-tile split_k fix (`fa_rdna2_256`) on the 6900 XT: FA tests (also KV-chunk), hd256 micro nb 1-8, 27B and 9B pp2/4/8 @d16384, f16 and iq4_nl, base vs fixed build, 2 interleaved reps. |
 | `amd-queue.sh` | First AMD queue (2026-11-21): HIP A/B of `-full` vs upstream, then Vulkan combined vs base on the 6900 XT (tests, tests with KV chunks, per-model benches). |
 | `amd-27b.sh` | 27B-only follow-up of the AMD queue (Vulkan iq4_nl KV and HIP q8_0 KV). |
 | `amd-resume.sh` | Resume script after the AMD queue was interrupted: Vulkan RDNA2 benches only (tests had already passed). |
