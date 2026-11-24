@@ -17,6 +17,7 @@ Per-card validation chains (accuracy + speed + robustness after a change): they 
 | `rxval2.sh` | Short variant of `rxval.sh` with an absolute server path. |
 | `rxval3.sh` | Round 4 (prefill) validation, Vulkan then ROCm. |
 | `val-merged-amd.sh` | Merged `speedup` branch on the 6900 XT, ROCm then Vulkan: full `test-backend-ops`, wiki QA, story loop test (prompt 2, 6 seeds, default and Qwen sampling), attachment test (user's command, 6 seeds). Result 2026-11-24: tests 21640/21640 (ROCm) and 23775/23775 (Vulkan), wiki QA 25/25 + 5/5 on both, attach 0/6 loops on both; story loops ROCm default 4/6, Qwen 1/6; Vulkan default 5/6, Qwen 1/6 (old Vulkan baseline 5/6 and 1/6). |
+| `val-merged-3090.sh` | Same chain as `val-merged-amd.sh` on the RTX 3090: CUDA (`build-cuda-dev`, needs `-DCMAKE_CUDA_FLAGS=-I<dir with nvml.h>` since upstream's nvml include) then Vulkan. Result 2026-11-24: test-backend-ops CUDA 21727/21727, Vulkan 23775/23775; wiki QA 25/25 + 5/5 on both; attach 0/6 loops on both (CUDA pp ~2900, tg ~119 t/s); story loops CUDA default 6/6, Qwen 0/6; Vulkan default 4/6, Qwen 1/6. |
 | `loop-extra-rocm.sh` | 12 more Qwen-sampling loop seeds (7-18) on ROCm, merged build vs the old speedup build `build-rocm`, alternating: 5/12 loops on both, so the 1/6 vs 0/6 of the first round was noise. |
 | `val3090.sh` | RTX 3090 validation: CUDA then Vulkan, sequential (tests, KLD, wiki QA, loop, attach). |
 
