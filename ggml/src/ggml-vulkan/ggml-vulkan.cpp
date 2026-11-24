@@ -14371,7 +14371,12 @@ bool ggml_vk_build_graph(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph, in
 
     switch (node->op) {
     case GGML_OP_REPEAT:
-        ggml_vk_repeat(ctx, compute_ctx, src0, node);
+        if (ctx->fused_repeat_get_rows) {
+            ggml_tensor * get_rows = cgraph->nodes[node_idx + 1];
+            ggml_vk_get_rows(ctx, compute_ctx, src0, get_rows->src[1], get_rows);
+        } else {
+            ggml_vk_repeat(ctx, compute_ctx, src0, node);
+        }
 
         break;
     case GGML_OP_REPEAT_BACK:
@@ -16081,6 +16086,16 @@ bool ggml_vk_can_fuse_topk_qsa(ggml_backend_vk_context * ctx, const struct ggml_
     return true;
 }
 
+// REPEAT -> GET_ROWS where the repeat does not change the shape (one token): GET_ROWS can read the repeat's source
+bool ggml_vk_can_fuse_repeat_get_rows(const struct ggml_cgraph * cgraph, int node_idx) {
+    const ggml_tensor * repeat   = cgraph->nodes[node_idx];
+    const ggml_tensor * get_rows = cgraph->nodes[node_idx + 1];
+
+    return get_rows->src[0] == repeat && ggml_are_same_shape(repeat, repeat->src[0]) &&
+           repeat->src[0]->type == GGML_TYPE_F32 && repeat->type == GGML_TYPE_F32 &&
+           get_rows->type == GGML_TYPE_F32 && get_rows->src[1]->type == GGML_TYPE_I32;
+}
+
 // RMS_NORM -> SCALE (no bias, non-zero) -> MUL by a weight: the shader applies the scale between the norm and the multiply
 bool ggml_vk_can_fuse_rms_norm_scale_mul(const ggml_backend_vk_context * ctx, const struct ggml_cgraph * cgraph, int node_idx) {
     const ggml_tensor * rms_norm = cgraph->nodes[node_idx];
@@ -16542,8 +16557,10 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
         ctx->fused_topk_moe_scale = false;
         ctx->fused_topk_qsa = false;
         ctx->fused_hc_post_gate = false;
+        ctx->fused_repeat_get_rows = false;
         ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
         const char *fusion_string {};
+        static const bool vk_disable_repeat_get_rows = getenv("GGML_VK_DISABLE_REPEAT_GET_ROWS") != nullptr;
         static const bool vk_disable_rms_norm_scale_mul = getenv("GGML_VK_DISABLE_RMS_NORM_SCALE_MUL") != nullptr;
         if (!ctx->device->disable_fusion) {
             uint32_t num_adds = ggml_vk_fuse_multi_add(ctx, cgraph, i);
@@ -16623,6 +16640,13 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
                 ctx->fused_rms_norm_mode = RMS_NORM_VIEW_SET_ROWS;
                 fusion_string = "RMS_NORM_VIEW_SET_ROWS";
                 std::fill_n(op_srcs_fused_elementwise, 3, false);
+            } else if (!vk_disable_repeat_get_rows && ggml_can_fuse_subgraph(cgraph, i, repeat_get_rows_pattern, { i + 1 }) &&
+                       ggml_vk_can_fuse_repeat_get_rows(cgraph, i)) {
+                ctx->num_additional_fused_ops = 1;
+                ctx->fused_repeat_get_rows = true;
+                fusion_string = "REPEAT_GET_ROWS";
+                op_srcs_fused_elementwise[0] = false;
+                op_srcs_fused_elementwise[1] = false;
             } else if (!vk_disable_rms_norm_scale_mul && ggml_can_fuse(cgraph, i, rms_norm_scale_mul_pattern) && ggml_vk_can_fuse_rms_norm_scale_mul(ctx, cgraph, i)) {
                 ctx->num_additional_fused_ops = 2;
                 ctx->fused_rms_norm_mode = RMS_NORM_SCALE_MUL;
@@ -16790,6 +16814,7 @@ static ggml_status ggml_backend_vk_graph_compute_impl(ggml_backend_t backend, gg
                 ctx->fused_topk_moe_scale = false;
                 ctx->fused_topk_qsa = false;
                 ctx->fused_hc_post_gate = false;
+                ctx->fused_repeat_get_rows = false;
                 ctx->fused_rms_norm_mode = RMS_NORM_COUNT;
                 fusion_string = nullptr;
             }
@@ -17050,6 +17075,9 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
         if (keep_pattern(rms_norm_scale_mul_pattern)) {
             continue;
         }
+        if (keep_pattern(repeat_get_rows_pattern)) {
+            continue;
+        }
         if (keep_pattern(rms_norm_mul_rope_view_set_rows_pattern)) {
             continue;
         }
@@ -17102,6 +17130,7 @@ void ggml_vk_graph_optimize(ggml_backend_t backend, struct ggml_cgraph * graph, 
                 match_pattern(rms_norm_mul_add_mul_pattern, j) ||
                 match_pattern(rms_norm_mul_add_pattern, j) ||
                 match_pattern(rms_norm_scale_mul_pattern, j) ||
+                match_pattern(repeat_get_rows_pattern, j) ||
                 match_pattern(rms_norm_mul_rope_view_set_rows_pattern, j) ||
                 match_pattern(rms_norm_view_set_rows_pattern, j) ||
                 match_pattern(rope_view_set_rows_pattern, j) ||

@@ -581,6 +581,9 @@ static constexpr std::initializer_list<ggml_op> rms_norm_mul_add_mul_pattern { G
 static constexpr std::initializer_list<ggml_op> rms_norm_mul_add_pattern     { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD };
 
 // rms_norm(x) * scale * weight (Gemma-4 router input)
+// REPEAT of a [1, n] tensor over a single token is a copy: GET_ROWS reads the source directly
+static constexpr std::initializer_list<ggml_op> repeat_get_rows_pattern { GGML_OP_REPEAT, GGML_OP_GET_ROWS };
+
 static constexpr std::initializer_list<ggml_op> rms_norm_scale_mul_pattern { GGML_OP_RMS_NORM, GGML_OP_SCALE, GGML_OP_MUL };
 
 static constexpr std::initializer_list<ggml_op> rms_norm_mul_rope_view_set_rows_pattern { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ROPE, GGML_OP_VIEW, GGML_OP_SET_ROWS };
@@ -1385,6 +1388,7 @@ struct ggml_backend_vk_context {
     // QSA indexer gather+add+top_k fused into one radix-select
     bool fused_topk_qsa {};
     bool fused_hc_post_gate {};
+    bool fused_repeat_get_rows {};
     rms_norm_mode fused_rms_norm_mode {RMS_NORM_COUNT};
 
     // for GGML_VK_PERF_LOGGER
