@@ -153,7 +153,11 @@ void rms_norm(uint num_iters) {
                         if (col >= ncols) {
                             continue;
                         }
-                        FLOAT_TYPE value = scale * FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col])) * FLOAT_TYPE(B_TO_FLOAT(data_b[b_offset + fastmod(col, p.ne10)]));
+                        FLOAT_TYPE value = scale * FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col]));
+                        if (p.param2 != 0.0f) {
+                            value *= FLOAT_TYPE(p.param2); // SCALE between the norm and the multiply
+                        }
+                        value *= FLOAT_TYPE(B_TO_FLOAT(data_b[b_offset + fastmod(col, p.ne10)]));
 #if RMS_NORM_ADD_FUSION
                         value += FLOAT_TYPE(C_TO_FLOAT(data_c[d_offset + col]));
                         if (do_post_multiply) {
@@ -167,7 +171,11 @@ void rms_norm(uint num_iters) {
                         if (col >= ncols) {
                             continue;
                         }
-                        FLOAT_TYPE value = scale * FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col])) * FLOAT_TYPE(B_TO_FLOAT(data_b[b_offset + col]));
+                        FLOAT_TYPE value = scale * FLOAT_TYPE(A_TO_FLOAT(data_a[a_offset + col]));
+                        if (p.param2 != 0.0f) {
+                            value *= FLOAT_TYPE(p.param2); // SCALE between the norm and the multiply
+                        }
+                        value *= FLOAT_TYPE(B_TO_FLOAT(data_b[b_offset + col]));
 #if RMS_NORM_ADD_FUSION
                         value += FLOAT_TYPE(C_TO_FLOAT(data_c[d_offset + col]));
                         if (do_post_multiply) {
