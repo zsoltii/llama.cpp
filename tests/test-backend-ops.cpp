@@ -2606,6 +2606,53 @@ struct test_get_rows : public test_case {
     }
 };
 
+// GGML_OP_REPEAT + GGML_OP_GET_ROWS: per-expert scale gathered by the selected expert ids (Gemma-4 ffn_down_exps.scale)
+struct test_repeat_get_rows : public test_case {
+    const int n_expert;
+    const int n_used;
+    const int n_tokens;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "REPEAT_GET_ROWS";
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    std::string vars() override {
+        return VARS_TO_STR3(n_expert, n_used, n_tokens);
+    }
+
+    test_repeat_get_rows(int n_expert = 128, int n_used = 8, int n_tokens = 1)
+        : n_expert(n_expert), n_used(n_used), n_tokens(n_tokens) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * scale = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n_expert);
+        ggml_set_name(scale, "scale");
+        ggml_tensor * ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, n_used, n_tokens);
+        ggml_set_name(ids, "ids");
+        ggml_tensor * target = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 1, n_expert, n_tokens);
+        ggml_tensor * rep    = ggml_repeat(ctx, ggml_reshape_2d(ctx, scale, 1, n_expert), target);
+        ggml_tensor * out    = ggml_get_rows(ctx, rep, ids);
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (t->type == GGML_TYPE_I32) {
+                std::vector<int> data(ggml_nelements(t));
+                for (size_t i = 0; i < data.size(); i++) {
+                    data[i] = rand() % n_expert;
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, data.size() * sizeof(int));
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+};
+
 // GGML_OP_GET_ROWS on a weight also used by GGML_OP_MUL_MAT (tied embeddings)
 // that the preceding mul_mat may have put in the SYCL reorder layout. The
 // mul_mat runs first, so a backend that changes the weight layout in place
@@ -12252,6 +12299,11 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                 test_cases.emplace_back(new test_rms_norm_mul_rope({n, 4, 3, 1}, 1e-6f, false, true, true, mode, true, true, set_rows_type));
             }
         }
+    }
+
+    for (int n_tokens : { 1, 2, 7, 512 }) {
+        test_cases.emplace_back(new test_repeat_get_rows(128, 8, n_tokens));
+        test_cases.emplace_back(new test_repeat_get_rows(64, 3, n_tokens));
     }
 
     // RMS_NORM + SCALE + MUL and RMS_NORM + MUL + ADD + MUL by a scalar (Gemma-4), all vec/scalar kernel paths

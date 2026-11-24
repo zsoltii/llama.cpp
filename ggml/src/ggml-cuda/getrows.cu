@@ -490,3 +490,36 @@ void ggml_cuda_op_get_rows_back(ggml_backend_cuda_context & ctx, ggml_tensor * d
 
     k_get_rows_back_float<<<block_nums, block_dims, 0, stream>>>(src0_d, src1_d, dst_d, ne00, ne10, ne1);
 }
+
+// GET_ROWS(REPEAT(scale), ids): dst[0, k, t] = scale[ids[k, t]] where scale is a [1, n_rows] F32 tensor that REPEAT broadcasts over
+// the token dimension (Gemma-4 per-expert output scale). One thread per (k, t).
+static __global__ void repeat_get_rows_f32(const float * scale, const char * ids, float * dst, const int64_t nk, const int64_t nt,
+        const int64_t scale_stride, const size_t nb10, const size_t nb11) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= nk * nt) {
+        return;
+    }
+    const int64_t k = i % nk;
+    const int64_t t = i / nk;
+    const int32_t row = *(const int32_t *) (ids + k * nb10 + t * nb11);
+    dst[i] = scale[row * scale_stride];
+}
+
+void ggml_cuda_op_repeat_get_rows_fused(ggml_backend_cuda_context & ctx, ggml_tensor * repeat, ggml_tensor * get_rows) {
+    const ggml_tensor * scale = repeat->src[0];
+    const ggml_tensor * ids   = get_rows->src[1];
+
+    GGML_ASSERT(scale->type == GGML_TYPE_F32 && get_rows->type == GGML_TYPE_F32 && ids->type == GGML_TYPE_I32);
+    GGML_ASSERT(scale->ne[0] == 1 && scale->ne[2] == 1 && scale->ne[3] == 1 && get_rows->ne[0] == 1 && get_rows->ne[3] == 1);
+    GGML_ASSERT(ggml_is_contiguous(get_rows));
+
+    const int64_t nk = get_rows->ne[1];
+    const int64_t nt = get_rows->ne[2];
+    const int64_t n  = nk * nt;
+    const int block  = 128;
+
+    repeat_get_rows_f32<<<(n + block - 1) / block, block, 0, ctx.stream()>>>(
+        (const float *) scale->data, (const char *) ids->data, (float *) get_rows->data, nk, nt,
+        scale->nb[1] / sizeof(float), ids->nb[0], ids->nb[1]);
+    CUDA_CHECK(cudaGetLastError());
+}

@@ -13,3 +13,6 @@ void get_rows_cuda(
 void ggml_cuda_op_get_rows(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
 
 void ggml_cuda_op_get_rows_back(ggml_backend_cuda_context & ctx, ggml_tensor * dst);
+
+// fused GET_ROWS(REPEAT(scale), ids) for a [1, n] F32 scale tensor
+void ggml_cuda_op_repeat_get_rows_fused(ggml_backend_cuda_context & ctx, ggml_tensor * repeat, ggml_tensor * get_rows);

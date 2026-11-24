@@ -4346,6 +4346,21 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
         return false;
     }
 
+    // REPEAT -> GET_ROWS changes the shape, so the nodes are matched as a subgraph instead of with ggml_can_fuse
+    std::initializer_list<enum ggml_op> repeat_get_rows_ops = { GGML_OP_REPEAT, GGML_OP_GET_ROWS };
+    if (is_equal(repeat_get_rows_ops, ops)) {
+        const ggml_tensor * repeat   = cgraph->nodes[node_idx];
+        const ggml_tensor * get_rows = cgraph->nodes[node_idx + 1];
+
+        return ggml_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 1 }) &&
+               get_rows->src[0] == repeat && repeat->src[0]->type == GGML_TYPE_F32 && repeat->type == GGML_TYPE_F32 &&
+               get_rows->type == GGML_TYPE_F32 && get_rows->src[1]->type == GGML_TYPE_I32 &&
+               repeat->src[0]->ne[0] == 1 && repeat->src[0]->ne[2] == 1 && repeat->src[0]->ne[3] == 1 &&
+               repeat->ne[0] == 1 && repeat->ne[1] == repeat->src[0]->ne[1] &&
+               get_rows->ne[0] == 1 && get_rows->ne[3] == 1 && get_rows->src[1]->ne[3] == 1 &&
+               get_rows->src[1]->ne[1] == get_rows->ne[2] && ggml_is_contiguous(get_rows);
+    }
+
     if (!ggml_can_fuse(cgraph, node_idx, ops)) {
         return false;
     }
@@ -5422,6 +5437,12 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
 
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL }, {})) {
         ggml_cuda_op_rms_norm_fused(*cuda_ctx, node, cgraph->nodes[i + 1]);
+        return 1;
+    }
+
+    static const bool no_repeat_get_rows = ggml_cuda_env_flag("GGML_CUDA_DISABLE_REPEAT_GET_ROWS");
+    if (!no_repeat_get_rows && ggml_cuda_can_fuse(cgraph, i, { GGML_OP_REPEAT, GGML_OP_GET_ROWS }, {})) {
+        ggml_cuda_op_repeat_get_rows_fused(*cuda_ctx, node, cgraph->nodes[i + 1]);
         return 1;
     }
 
