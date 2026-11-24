@@ -4004,7 +4004,10 @@ static bool ggml_cuda_check_fusion_memory_ranges(const ggml_cgraph * cgraph,
                                                  const int           node_count,
                                                  const int *         out_nodes,
                                                  const int           out_count,
-                                                 const bool          is_topk_moe = false) {
+                                                 const bool          is_topk_moe = false,
+                                                 // the mat-vec/mmq kernels of quantized weights read src1 from a separate q8_1 copy that is made
+                                                 // before the fused kernel starts, so the fused output may be placed over the (dead) src1 buffer
+                                                 const bool          quant_src1_may_alias = false) {
     auto nodes_overlap = [&](const ggml_tensor * a, const ggml_tensor * b) {
         const int64_t a_start = (int64_t) a->data;
         const int64_t a_end   = a_start + ggml_backend_buft_get_alloc_size(a->buffer->buft, a);
@@ -4038,6 +4041,13 @@ static bool ggml_cuda_check_fusion_memory_ranges(const ggml_cgraph * cgraph,
                 const ggml_tensor * src = cgraph->nodes[j]->src[src_idx];
 
                 if (!src || src->op == GGML_OP_NONE || src == logits_may_alias) {
+                    continue;
+                }
+
+                static const bool no_alias = ggml_cuda_env_flag("GGML_CUDA_DISABLE_FUSION_ALIAS");
+                if (quant_src1_may_alias && !no_alias && src_idx == 1 &&
+                    (cgraph->nodes[j]->op == GGML_OP_MUL_MAT || cgraph->nodes[j]->op == GGML_OP_MUL_MAT_ID) &&
+                    ggml_is_quantized(cgraph->nodes[j]->src[0]->type)) {
                     continue;
                 }
 
@@ -4238,7 +4248,7 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
 
         if (ggml_cuda_should_fuse_mul_mat(ffn_up, ffn_gate, glu, ffn_up_bias, ffn_gate_bias)) {
             int out_nodes[] = { node_idx + 4 };
-            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
+            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1, false, true);
         }
     }
 
@@ -4250,7 +4260,7 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
 
         if (ggml_cuda_should_fuse_mul_mat(ffn_up, ffn_gate, glu)) {
             int out_nodes[] = { node_idx + 2 };
-            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
+            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1, false, true);
         }
     }
 
