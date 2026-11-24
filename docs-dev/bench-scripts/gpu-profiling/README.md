@@ -11,6 +11,7 @@ Profiling and analysis helpers: Vulkan perf-logger parsers (the maintained `vkpr
 | `lastblk.py` | Prints the ops of one perf-logger block (default: the last) sorted by time. |
 | `prof-merged-rocm.sh` | `prof-merged-rocm.sh [model...]`: `GGML_CUDA_OP_PROF=1` per-op/type/batch-class tables of the merged `speedup` HIP build (`build-hip-merge`) at depth 0 and 8192, decode and prefill. Only unfused nodes show up (fused groups are not timed); `GGML_CUDA_OP_PROF_SHAPES=1` adds the matmul shapes. |
 | `hip-decode-switches.sh` | A/B of the HIP decode switches (`GGML_CUDA_DISABLE_FUSION`, `..._GRAPHS`, `..._ROPE_CONCAT`, ...) on the decode models. |
+| `fusion-switches-summary.sh` | tg128/pp512 with the Gemma-era fusion switches OFF vs ON (interleaved) on the HIP and Vulkan merge builds for Gemma-4-26B, GLM-4.7-Flash REAP and Qwen3-14B. Result 2026-11-24: Gemma tg +4.8 % HIP / +3.6 % Vulkan, GLM and Qwen3-14B unchanged (see `~/llama-bench-results/fusion-switches-summary.log`). |
 | `ab-env.sh` | `ab-env.sh <llama-bench> <model> <ENVVAR> [rounds] [llama-bench args]`: interleaved (A B / B A) A/B of one env switch, prints every run and the mean of each side. Used for all the Gemma fusion switches (`GGML_CUDA_DISABLE_NORM_SCALAR_FUSION`, `GGML_VK_DISABLE_RMS_NORM_SCALE_MUL`, ...). Keep rounds * (-r) small: a call longer than 10 minutes is moved to the background by the harness. |
 | `prof-models-rocm.sh` | `prof-models-rocm.sh [model...]`: `GGML_CUDA_OP_PROF=1` per-op breakdown for pp512 and tg64 of each model on ROCm0. |
 
