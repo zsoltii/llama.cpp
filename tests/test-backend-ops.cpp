@@ -3020,6 +3020,87 @@ struct test_rope_set_rows : public test_case {
     }
 };
 
+// MLA key/query construction: GGML_OP_ROPE on the pe part, GGML_OP_CONCAT behind the compressed part, optionally VIEW + SET_ROWS into the KV cache
+struct test_rope_concat : public test_case {
+    const int64_t n_pre;   // compressed part (kv_lora_rank)
+    const int64_t n_rope;  // rotated part (qk_rope_head_dim)
+    const int64_t n_head;
+    const int64_t n_tok;
+    const int mode;
+    const bool perm;       // the compressed part is a permuted view (as the absorbed q_nope)
+    const bool set_rows;
+    const ggml_type type;  // cache type for set_rows
+    const bool yarn;
+
+    std::string vars() override {
+        return VARS_TO_STR9(n_pre, n_rope, n_head, n_tok, mode, perm, set_rows, type, yarn);
+    }
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "ROPE_CONCAT";
+    }
+
+    double max_nmse_err() override { return 1e-6; }
+
+    bool run_whole_graph() override { return true; }
+
+    test_rope_concat(int64_t n_pre, int64_t n_rope, int64_t n_head, int64_t n_tok, int mode, bool perm, bool set_rows,
+            ggml_type type = GGML_TYPE_F16, bool yarn = false)
+        : n_pre(n_pre), n_rope(n_rope), n_head(n_head), n_tok(n_tok), mode(mode), perm(perm), set_rows(set_rows), type(type), yarn(yarn) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * pre;
+        if (perm) {
+            pre = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_pre, n_tok, n_head);
+            ggml_set_name(pre, "pre");
+            pre = ggml_permute(ctx, pre, 0, 2, 1, 3);
+        } else {
+            pre = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_pre, n_head, n_tok);
+            ggml_set_name(pre, "pre");
+        }
+        ggml_tensor * b = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, n_rope, n_head, n_tok);
+        ggml_set_name(b, "b");
+        ggml_tensor * pos = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n_tok);
+        ggml_set_name(pos, "pos");
+
+        ggml_tensor * rope = yarn ? ggml_rope_ext(ctx, b, pos, nullptr, n_rope, mode, 4096, 10000.0f, 1.0f/40, 1.0f, 1.3f, 32.0f, 1.0f)
+                                  : ggml_rope_ext(ctx, b, pos, nullptr, n_rope, mode, 0, 10000.0f, 1.0f, 0.0f, 1.0f, 32.0f, 1.0f);
+        ggml_tensor * cat  = ggml_concat(ctx, pre, rope, 0);
+        if (!set_rows) {
+            ggml_set_name(cat, "out");
+            return cat;
+        }
+        ggml_tensor * view = ggml_view_2d(ctx, cat, cat->ne[0] * cat->ne[1], n_tok, cat->nb[2], 0);
+        ggml_tensor * dst  = ggml_new_tensor_2d(ctx, type, cat->ne[0] * cat->ne[1], n_tok + 7);
+        ggml_set_name(dst, "dst");
+        ggml_tensor * row_idxs = ggml_new_tensor_3d(ctx, GGML_TYPE_I64, n_tok, 1, 1);
+        ggml_set_name(row_idxs, "row_idxs");
+        ggml_tensor * out = ggml_set_rows(ctx, dst, view, row_idxs);
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            if (strcmp(t->name, "row_idxs") == 0) {
+                if (ggml_is_view_op(t->op)) {
+                    continue;
+                }
+                init_set_rows_row_ids(t, n_tok + 7);
+            } else if (t->type == GGML_TYPE_I32) {
+                std::vector<int> data(n_tok);
+                for (int i = 0; i < n_tok; i++) {
+                    data[i] = 17 + i * 31;
+                }
+                ggml_backend_tensor_set(t, data.data(), 0, n_tok * sizeof(int));
+            } else {
+                init_tensor_uniform(t);
+            }
+        }
+    }
+};
+
 // GGML_OP_RMS_NORM with optional GGML_OP_MUL, GGML_OP_ROPE, GGML_OP_VIEW and GGML_OP_SET_ROWS
 struct test_rms_norm_mul_rope : public test_case {
     const std::array<int64_t, 4> ne;
@@ -11309,6 +11390,17 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
         }
     }
     test_cases.emplace_back(new test_rope_set_rows(GGML_TYPE_F32, GGML_TYPE_I32, { 128, 32, 8, 1 }, GGML_ROPE_TYPE_IMROPE));
+    for (int mode : {GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX}) {
+        for (bool perm : {false, true}) {
+            for (bool yarn : {false, true}) {
+                test_cases.emplace_back(new test_rope_concat(512, 64, 20, 1, mode, perm, false, GGML_TYPE_F16, yarn)); // MLA query, decode
+                test_cases.emplace_back(new test_rope_concat(512, 64, 20, 33, mode, perm, false, GGML_TYPE_F16, yarn));
+                test_cases.emplace_back(new test_rope_concat(512, 64, 1, 1, mode, false, true, GGML_TYPE_F16, yarn));   // MLA key into an F16 cache
+                test_cases.emplace_back(new test_rope_concat(512, 64, 1, 9, mode, false, true, GGML_TYPE_F32, yarn));
+                test_cases.emplace_back(new test_rope_concat(512, 64, 1, 5, mode, false, true, GGML_TYPE_Q8_0, yarn)); // not fused: quantized cache
+            }
+        }
+    }
     for (int mode : { GGML_ROPE_TYPE_NORMAL, GGML_ROPE_TYPE_NEOX, GGML_ROPE_TYPE_MROPE, GGML_ROPE_TYPE_VISION, GGML_ROPE_TYPE_IMROPE }) {
         for (ggml_type type : {GGML_TYPE_F16, GGML_TYPE_BF16}) {
             for (int ne2 : {1, 8, 512}) {
@@ -14060,6 +14152,8 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                     test_cases.emplace_back(new test_topk_moe({160, 4, 1, 1}, 160, with_norm, bias_probs, gate, scale_w));
                     test_cases.emplace_back(new test_topk_moe({256, 22, 1, 1}, 6, with_norm, bias_probs, gate, scale_w)); // Used by DeepSeek-V4
                     test_cases.emplace_back(new test_topk_moe({48, 22, 1, 1}, 4, with_norm, bias_probs, gate, scale_w)); // GLM-4.7-Flash REAP
+                    test_cases.emplace_back(new test_topk_moe({48, 512, 1, 1}, 4, with_norm, bias_probs, gate, scale_w));
+                    test_cases.emplace_back(new test_topk_moe({64, 512, 1, 1}, 4, with_norm, bias_probs, gate, scale_w));
                     test_cases.emplace_back(new test_topk_moe({96, 22, 1, 1}, 8, with_norm, bias_probs, gate, scale_w));
                     test_cases.emplace_back(new test_topk_moe({160, 22, 1, 1}, 8, with_norm, bias_probs, gate, scale_w));
                     test_cases.emplace_back(new test_topk_moe({192, 22, 1, 1}, 8, with_norm, bias_probs, gate, scale_w));

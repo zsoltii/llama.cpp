@@ -1004,3 +1004,180 @@ void ggml_cuda_op_rms_norm_mul_rope_fused(ggml_backend_cuda_context & ctx,
         GGML_ABORT("fatal error");
     }
 }
+
+// Fused ROPE + CONCAT (+ VIEW + SET_ROWS) as used by MLA attention (deepseek2/GLM): the query/key row is [compressed part | rope(pe part)].
+// One block per (head, token): copy the prefix (concat->src[0]), rotate the pe part behind it, optionally straight into the KV cache row.
+template <bool neox, bool has_ff, typename D>
+static __global__ void rope_concat_kernel(const float *        pre,
+                                          const float *        x,
+                                          D *                  dst,
+                                          const int            n_pre,
+                                          const int            n_dims,
+                                          const int            ps1,
+                                          const int            ps2,
+                                          const int            xs1,
+                                          const int            xs2,
+                                          const int            ds1,
+                                          const int            ds2,
+                                          const int32_t *      pos,
+                                          const float          freq_scale,
+                                          const float          ext_factor,
+                                          const float          attn_factor,
+                                          const rope_corr_dims corr_dims,
+                                          const float          theta_scale,
+                                          const float *        freq_factors,
+                                          const int64_t *      row_indices,
+                                          const int            set_rows_stride) {
+    const int i1 = blockIdx.x;
+    const int i2 = blockIdx.y;
+
+    D * out = dst + (set_rows_stride != 0 ? i1 * ds1 + row_indices[i2] * (int64_t) set_rows_stride : i1 * ds1 + i2 * ds2);
+
+    const float * p = pre + i1 * ps1 + i2 * ps2;
+    for (int i = threadIdx.x; i < n_pre; i += blockDim.x) {
+        out[i] = ggml_cuda_cast<D>(p[i]);
+    }
+
+    const float * xr = x + i1 * xs1 + i2 * xs2;
+    for (int pair = threadIdx.x; pair < n_dims / 2; pair += blockDim.x) {
+        const int   iw          = 2 * pair;
+        const float theta_base  = pos[i2] * powf(theta_scale, (float) pair);
+        const float freq_factor = has_ff ? freq_factors[pair] : 1.0f;
+
+        float cos_theta;
+        float sin_theta;
+        rope_yarn<true>(theta_base / freq_factor, freq_scale, corr_dims, iw, ext_factor, attn_factor, cos_theta, sin_theta);
+
+        const int ia = neox ? pair : 2 * pair;
+        const int ib = neox ? pair + n_dims / 2 : 2 * pair + 1;
+        const float x0 = xr[ia];
+        const float x1 = xr[ib];
+
+        out[n_pre + ia] = ggml_cuda_cast<D>(x0 * cos_theta - x1 * sin_theta);
+        out[n_pre + ib] = ggml_cuda_cast<D>(x0 * sin_theta + x1 * cos_theta);
+    }
+}
+
+bool ggml_cuda_should_fuse_rope_concat(const ggml_tensor * rope, const ggml_tensor * concat, const ggml_tensor * view, const ggml_tensor * set_rows) {
+    if (rope->op != GGML_OP_ROPE || concat->op != GGML_OP_CONCAT || concat->src[1] != rope) {
+        return false;
+    }
+    const ggml_tensor * x   = rope->src[0];
+    const ggml_tensor * pre = concat->src[0];
+
+    if (ggml_get_op_params_i32(concat, 0) != 0) {
+        return false;
+    }
+    if (x->type != GGML_TYPE_F32 || rope->type != GGML_TYPE_F32 || pre->type != GGML_TYPE_F32 || concat->type != GGML_TYPE_F32 ||
+            rope->src[1]->type != GGML_TYPE_I32) {
+        return false;
+    }
+    if (x->nb[0] != sizeof(float) || pre->nb[0] != sizeof(float) || concat->nb[0] != sizeof(float)) {
+        return false;
+    }
+    if (x->ne[3] != 1 || pre->ne[3] != 1 || concat->ne[3] != 1 || x->ne[1] != pre->ne[1] || x->ne[2] != pre->ne[2] ||
+            pre->ne[0] + x->ne[0] != concat->ne[0] || concat->ne[1] != x->ne[1] || concat->ne[2] != x->ne[2]) {
+        return false;
+    }
+
+    const int32_t * op = rope->op_params;
+    const int n_dims = op[1];
+    const int mode   = op[2];
+    const int n_offs = op[15];
+    if ((mode & GGML_ROPE_TYPE_MROPE) || mode == GGML_ROPE_TYPE_VISION || n_offs != 0 || n_dims != x->ne[0] || n_dims % 2 != 0) {
+        return false;
+    }
+    if (rope->src[2] != nullptr && rope->src[2]->type != GGML_TYPE_F32) {
+        return false;
+    }
+
+    if (set_rows != nullptr) {
+        if (view == nullptr || view->op != GGML_OP_VIEW || set_rows->op != GGML_OP_SET_ROWS || view->src[0] != concat ||
+                set_rows->src[0] != view) {
+            return false;
+        }
+        if (set_rows->type != GGML_TYPE_F32 && set_rows->type != GGML_TYPE_F16) {
+            return false;
+        }
+        if (set_rows->src[1]->type != GGML_TYPE_I64) {
+            return false;
+        }
+        if (!ggml_is_contiguous(view) || view->ne[0] != concat->ne[0] * concat->ne[1]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <bool neox, typename D>
+static void rope_concat_launch(const ggml_tensor * rope, const ggml_tensor * concat, D * dst, const int64_t * row_indices,
+                               const int set_rows_stride, cudaStream_t stream) {
+    const ggml_tensor * x   = rope->src[0];
+    const ggml_tensor * pre = concat->src[0];
+
+    const int32_t * op = rope->op_params;
+    const int n_dims     = op[1];
+    const int n_ctx_orig = op[4];
+    float freq_base, freq_scale, ext_factor, attn_factor, beta_fast, beta_slow;
+    memcpy(&freq_base,   op +  5, sizeof(float));
+    memcpy(&freq_scale,  op +  6, sizeof(float));
+    memcpy(&ext_factor,  op +  7, sizeof(float));
+    memcpy(&attn_factor, op +  8, sizeof(float));
+    memcpy(&beta_fast,   op +  9, sizeof(float));
+    memcpy(&beta_slow,   op + 10, sizeof(float));
+
+    rope_corr_dims corr_dims;
+    ggml_rope_yarn_corr_dims(n_dims, n_ctx_orig, freq_base, beta_fast, beta_slow, ggml_rope_get_truncate(rope), corr_dims.v);
+
+    const float theta_scale = powf(freq_base, -2.0f / n_dims);
+
+    const dim3 grid(x->ne[1], x->ne[2], 1);
+    const dim3 block(128, 1, 1);
+
+    const float *   freq_factors = rope->src[2] ? (const float *) rope->src[2]->data : nullptr;
+    const int32_t * pos          = (const int32_t *) rope->src[1]->data;
+
+    const int ps1 = pre->nb[1] / sizeof(float), ps2 = pre->nb[2] / sizeof(float);
+    const int xs1 = x->nb[1] / sizeof(float),   xs2 = x->nb[2] / sizeof(float);
+    const int ds1 = concat->nb[1] / sizeof(float), ds2 = concat->nb[2] / sizeof(float);
+
+    if (freq_factors == nullptr) {
+        rope_concat_kernel<neox, false, D><<<grid, block, 0, stream>>>((const float *) pre->data, (const float *) x->data, dst,
+            (int) pre->ne[0], n_dims, ps1, ps2, xs1, xs2, ds1, ds2, pos, freq_scale, ext_factor, attn_factor, corr_dims,
+            theta_scale, freq_factors, row_indices, set_rows_stride);
+    } else {
+        rope_concat_kernel<neox, true, D><<<grid, block, 0, stream>>>((const float *) pre->data, (const float *) x->data, dst,
+            (int) pre->ne[0], n_dims, ps1, ps2, xs1, xs2, ds1, ds2, pos, freq_scale, ext_factor, attn_factor, corr_dims,
+            theta_scale, freq_factors, row_indices, set_rows_stride);
+    }
+}
+
+void ggml_cuda_op_rope_concat_fused(ggml_backend_cuda_context & ctx, ggml_tensor * rope, ggml_tensor * concat, ggml_tensor * set_rows) {
+    const bool neox = ((const int32_t *) rope->op_params)[2] & GGML_ROPE_TYPE_NEOX;
+    cudaStream_t stream = ctx.stream();
+
+    void *          dst_d           = concat->data;
+    const int64_t * row_indices     = nullptr;
+    int             set_rows_stride = 0;
+    ggml_type       dst_type        = GGML_TYPE_F32;
+    if (set_rows != nullptr) {
+        dst_d           = set_rows->data;
+        row_indices     = (const int64_t *) set_rows->src[1]->data;
+        set_rows_stride = set_rows->nb[1] / ggml_type_size(set_rows->type);
+        dst_type        = set_rows->type;
+    }
+
+    if (neox) {
+        if (dst_type == GGML_TYPE_F16) {
+            rope_concat_launch<true, half>(rope, concat, (half *) dst_d, row_indices, set_rows_stride, stream);
+        } else {
+            rope_concat_launch<true, float>(rope, concat, (float *) dst_d, row_indices, set_rows_stride, stream);
+        }
+    } else {
+        if (dst_type == GGML_TYPE_F16) {
+            rope_concat_launch<false, half>(rope, concat, (half *) dst_d, row_indices, set_rows_stride, stream);
+        } else {
+            rope_concat_launch<false, float>(rope, concat, (float *) dst_d, row_indices, set_rows_stride, stream);
+        }
+    }
+}

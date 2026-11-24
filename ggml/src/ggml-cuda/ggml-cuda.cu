@@ -4284,6 +4284,25 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
         return false;
     }
 
+    std::initializer_list<enum ggml_op> rope_concat_ops          = { GGML_OP_ROPE, GGML_OP_CONCAT };
+    std::initializer_list<enum ggml_op> rope_concat_set_rows_ops = { GGML_OP_ROPE, GGML_OP_CONCAT, GGML_OP_VIEW, GGML_OP_SET_ROWS };
+
+    if (is_equal(rope_concat_set_rows_ops, ops) && ggml_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 3 })) {
+        if (ggml_check_edges(cgraph, node_idx, {{1, 1, 0}, {2, 0, 1}, {3, 0, 2}}) &&
+            ggml_cuda_should_fuse_rope_concat(cgraph->nodes[node_idx], cgraph->nodes[node_idx + 1], cgraph->nodes[node_idx + 2], cgraph->nodes[node_idx + 3])) {
+            int out_nodes[] = { node_idx + 3 };
+            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
+        }
+    }
+
+    if (is_equal(rope_concat_ops, ops) && ggml_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 1 })) {
+        if (ggml_check_edges(cgraph, node_idx, {{1, 1, 0}}) &&
+            ggml_cuda_should_fuse_rope_concat(cgraph->nodes[node_idx], cgraph->nodes[node_idx + 1], nullptr, nullptr)) {
+            int out_nodes[] = { node_idx + 1 };
+            return ggml_cuda_check_fusion_memory_ranges(cgraph, node_idx, (int)ops.size(), out_nodes, 1);
+        }
+    }
+
     std::initializer_list<enum ggml_op> rope_set_rows_ops = { GGML_OP_ROPE, GGML_OP_VIEW, GGML_OP_SET_ROWS };
 
     if (is_equal(rope_set_rows_ops, ops) && ggml_can_fuse_subgraph(cgraph, node_idx, ops, { node_idx + 2 })) {
@@ -4667,6 +4686,19 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
                     return ops.size() - 1;
                 }
             }
+        }
+    }
+
+    // MLA: RoPE + concat (+ view + set-rows)
+    static const bool no_rope_concat = ggml_cuda_env_flag("GGML_CUDA_DISABLE_ROPE_CONCAT");
+    if (cgraph->nodes[i]->op == GGML_OP_ROPE && !no_rope_concat) {
+        if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_ROPE, GGML_OP_CONCAT, GGML_OP_VIEW, GGML_OP_SET_ROWS }, {})) {
+            ggml_cuda_op_rope_concat_fused(*cuda_ctx, cgraph->nodes[i], cgraph->nodes[i + 1], cgraph->nodes[i + 3]);
+            return 3;
+        }
+        if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_ROPE, GGML_OP_CONCAT }, {})) {
+            ggml_cuda_op_rope_concat_fused(*cuda_ctx, cgraph->nodes[i], cgraph->nodes[i + 1], nullptr);
+            return 1;
         }
     }
 
