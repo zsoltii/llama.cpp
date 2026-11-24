@@ -4370,6 +4370,50 @@ static bool ggml_cuda_can_fuse(const struct ggml_cgraph *                cgraph,
         return true;
     }
 
+    // RMS_NORM -> SCALE -> MUL (Gemma-4 router input) and RMS_NORM -> MUL -> ADD -> MUL by a scalar (Gemma-4 residual + layer output scale)
+    if ((ops.size() == 3 && ops.begin()[0] == GGML_OP_RMS_NORM && ops.begin()[1] == GGML_OP_SCALE && ops.begin()[2] == GGML_OP_MUL) ||
+        (ops.size() == 4 && ops.begin()[0] == GGML_OP_RMS_NORM && ops.begin()[1] == GGML_OP_MUL && ops.begin()[2] == GGML_OP_ADD && ops.begin()[3] == GGML_OP_MUL)) {
+        const ggml_tensor * rms_norm = cgraph->nodes[node_idx];
+        const bool          with_scale = ops.begin()[1] == GGML_OP_SCALE;
+        const ggml_tensor * first    = cgraph->nodes[node_idx + 1]; // SCALE or MUL
+        const ggml_tensor * mul      = with_scale ? cgraph->nodes[node_idx + 2] : first;
+        const ggml_tensor * add      = with_scale ? nullptr : cgraph->nodes[node_idx + 2];
+        const ggml_tensor * post     = with_scale ? nullptr : cgraph->nodes[node_idx + 3];
+
+        if (rms_norm->src[0]->type != GGML_TYPE_F32 || rms_norm->type != GGML_TYPE_F32 || mul->type != GGML_TYPE_F32) {
+            return false;
+        }
+        if (with_scale && (first->type != GGML_TYPE_F32 || ggml_get_op_params_f32(first, 1) != 0.0f)) {
+            return false;
+        }
+
+        const ggml_tensor * mul_in  = with_scale ? first : rms_norm;
+        const ggml_tensor * mul_src = mul->src[0] == mul_in ? mul->src[1] : mul->src[0];
+        if (mul_src->type != GGML_TYPE_F32 || (mul->src[0] != mul_in && mul->src[1] != mul_in)) {
+            return false;
+        }
+        // the norm operand must be the A operand of the multiply or have the same shape as the weight (no broadcast of the norm)
+        if (mul_in == mul->src[1] && !ggml_are_same_shape(mul->src[0], mul_in)) {
+            return false;
+        }
+        if (!ggml_is_contiguous_rows(mul->src[0]) || !ggml_is_contiguous_rows(mul->src[1])) {
+            return false;
+        }
+        if (add) {
+            const ggml_tensor * add_src = add->src[0] == mul ? add->src[1] : add->src[0];
+            if ((add->src[0] != mul && add->src[1] != mul) || add_src->type != GGML_TYPE_F32 || add->type != GGML_TYPE_F32 ||
+                !ggml_is_contiguous(add->src[0]) || !ggml_is_contiguous_rows(add->src[1])) {
+                return false;
+            }
+            const ggml_tensor * post_src = post->src[0] == add ? post->src[1] : post->src[0];
+            if ((post->src[0] != add && post->src[1] != add) || post->type != GGML_TYPE_F32 || post_src->type != GGML_TYPE_F32 ||
+                ggml_nelements(post_src) != 1 || !ggml_is_contiguous(post)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     if ((ops.size() == 2 || ops.size() == 3) && ops.begin()[0] == GGML_OP_RMS_NORM && ops.begin()[1] == GGML_OP_MUL) {
         const ggml_tensor *rms_norm = cgraph->nodes[node_idx];
         const ggml_tensor *mul      = cgraph->nodes[node_idx+1];
@@ -5358,6 +5402,17 @@ static int ggml_cuda_try_fuse(ggml_backend_cuda_context * cuda_ctx, ggml_cgraph 
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_NORM, GGML_OP_MUL }, {})) {
         ggml_cuda_op_norm(*cuda_ctx, node, cgraph->nodes[i + 1]);
         return 1;
+    }
+
+    static const bool no_norm_scalar = ggml_cuda_env_flag("GGML_CUDA_DISABLE_NORM_SCALAR_FUSION");
+    if (!no_norm_scalar && ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD, GGML_OP_MUL }, {})) {
+        ggml_cuda_op_rms_norm_fused_add(*cuda_ctx, node, cgraph->nodes[i + 1], cgraph->nodes[i + 2], cgraph->nodes[i + 3]);
+        return 3;
+    }
+
+    if (!no_norm_scalar && ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_SCALE, GGML_OP_MUL }, {})) {
+        ggml_cuda_op_rms_norm_fused(*cuda_ctx, node, cgraph->nodes[i + 2], cgraph->nodes[i + 1]);
+        return 2;
     }
 
     if (ggml_cuda_can_fuse(cgraph, i, { GGML_OP_RMS_NORM, GGML_OP_MUL, GGML_OP_ADD }, {})) {

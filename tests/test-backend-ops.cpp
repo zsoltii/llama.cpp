@@ -4376,6 +4376,60 @@ struct test_rms_norm_mul_add : public test_case {
     }
 };
 
+// GGML_OP_RMS_NORM + GGML_OP_SCALE + GGML_OP_MUL (Gemma-4 router input: rms_norm(x) / sqrt(n) * weight)
+struct test_rms_norm_scale_mul : public test_case {
+    const std::array<int64_t, 4> ne;
+    const float eps;
+    const float scale;
+
+    std::string op_desc(ggml_tensor * t) override {
+        GGML_UNUSED(t);
+        return "RMS_NORM_SCALE_MUL";
+    }
+
+    bool run_whole_graph() override { return true; }
+
+    std::string vars() override {
+        return VARS_TO_STR3(ne, eps, scale);
+    }
+
+    test_rms_norm_scale_mul(std::array<int64_t, 4> ne = {64, 5, 4, 3}, float eps = 1e-6f, float scale = 0.0188f)
+        : ne(ne), eps(eps), scale(scale) {}
+
+    ggml_tensor * build_graph(ggml_context * ctx) override {
+        ggml_tensor * a = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne.data());
+        ggml_tensor * b = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, ne[0]);
+        ggml_tensor * c = ggml_new_tensor(ctx, GGML_TYPE_F32, 4, ne.data());
+        ggml_set_param(a);
+        ggml_set_name(a, "a");
+        ggml_set_param(b);
+        ggml_set_name(b, "b");
+        ggml_set_param(c);
+        ggml_set_name(c, "c");
+
+        // use a, b and c early, so we don't end up with an OP_NONE between the nodes
+        ggml_tensor * x    = ggml_add(ctx, ggml_add(ctx, a, b), c);
+        ggml_tensor * norm = ggml_scale(ctx, ggml_rms_norm(ctx, x, eps), scale);
+        ggml_tensor * out  = ggml_mul(ctx, norm, b);
+        ggml_set_name(out, "out");
+        return out;
+    }
+
+    void initialize_tensors(ggml_context * ctx) override {
+        for (ggml_tensor * t = ggml_get_first_tensor(ctx); t != NULL; t = ggml_get_next_tensor(ctx, t)) {
+            init_tensor_uniform(t, -10.f, 10.f);
+        }
+    }
+
+    float grad_eps() override {
+        return 1.0f;
+    }
+
+    bool grad_precise() override {
+        return true;
+    }
+};
+
 // GGML_OP_ADD + GGML_OP_ADD (fused residual chain)
 struct test_add_add : public test_case {
     const ggml_type type;
@@ -12198,6 +12252,14 @@ static std::vector<std::unique_ptr<test_case>> make_test_cases_eval() {
                 test_cases.emplace_back(new test_rms_norm_mul_rope({n, 4, 3, 1}, 1e-6f, false, true, true, mode, true, true, set_rows_type));
             }
         }
+    }
+
+    // RMS_NORM + SCALE + MUL and RMS_NORM + MUL + ADD + MUL by a scalar (Gemma-4), all vec/scalar kernel paths
+    for (uint32_t n : { 1, 127, 128, 512, 1025, 2816, 4096, 16385 }) {
+        test_cases.emplace_back(new test_rms_norm_scale_mul({ n, 3, 2, 1 }, 1e-6f, 0.0188f));
+        test_cases.emplace_back(new test_rms_norm_mul_add(GGML_TYPE_F32, { n, 3, 2, 1 }, 1e-6f, false, false, true, false, true));
+        test_cases.emplace_back(new test_rms_norm_mul_add(GGML_TYPE_F32, { n, 3, 2, 1 }, 1e-6f, false, false, true, false, false, GGML_TYPE_COUNT, GGML_TYPE_COUNT, true));
+        test_cases.emplace_back(new test_rms_norm_mul_add(GGML_TYPE_BF16, { n, 3, 2, 1 }, 1e-6f, false, false, true, false, true, GGML_TYPE_F32, GGML_TYPE_BF16));
     }
 
     for (float eps : { 0.0f, 1e-6f, 1e-4f, 1e-1f, 1.0f }) {
