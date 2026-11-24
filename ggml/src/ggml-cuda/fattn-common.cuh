@@ -1640,8 +1640,10 @@ void launch_fattn(
         // hd64 gqa 8 iq4_nl 658 -> 390; hd512 gqa 16 f16 898 -> 534; hd256 gqa 6 kv 33280 q8_0 228 -> 120).
         // Only for a long KV: at 16k f16 it costs decode speed (Qwen3-14B tg64 @d16384 36.1 -> 32.3 t/s on the RX 6900 XT), the latency
         // bound regime starts around 64k. GGML_HIP_FA_PB_MIN_KV changes the limit (0 = always).
+        // Not for head size 128: Qwen3-14B (hd128, gqa 5, 40 q heads) loses at every depth, q8_0 KV tg64 on the RX 6900 XT: d32768 30.4 -> 29.6,
+        // d65536 24.9 -> 21.6, d90112 20.9 -> 17.5 t/s (f16 d32768 29.9 -> 24.2); its default block count already fills the GPU.
         static const int64_t pb_min_kv = getenv("GGML_HIP_FA_PB_MIN_KV") ? atoll(getenv("GGML_HIP_FA_PB_MIN_KV")) : 32768;
-        if (Q->ne[1] == 1 && K->ne[1] >= pb_min_kv) {
+        if (Q->ne[1] == 1 && Q->ne[0] != 128 && K->ne[1] >= pb_min_kv) {
             const int want = std::max(nsm/2, (4*nsm + ntiles_dst - 1)/ntiles_dst);
             parallel_blocks = std::max(parallel_blocks, std::min(want, ntiles_KV));
         }
