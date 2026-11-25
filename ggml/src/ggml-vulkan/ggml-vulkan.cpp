@@ -7103,6 +7103,12 @@ static uint32_t ggml_vk_guess_stream_k_groups(
         if (regular_waves == 1 && stream_k_groups == regular_groups) {
             return 0;
         }
+        // Stream-K loses on a long K with a grid of several waves. RTX 3090 (82 SMs), coopmat2 q4_K, Muse-Glimmer 30B down projection
+        // 6656x2048x19968 (416 tiles = 6 waves): 6.5 ms regular, 7.6 ms Stream-K, pp2048 1427 -> 1498 without it. With 2 waves
+        // (pp512) it still wins (1409 -> 1498), and for K <= 5120 and 3-7 waves it wins or ties (Devstral/Qwen3-14B pp512 +2..5 %).
+        if (k > 16384 && regular_waves > 2) {
+            return 0;
+        }
         // Stream-K does not offset its overhead when the regular grid fills most of the last wave.
         // Use a lower cutoff for short K with no K split and narrow N tiles.
         if ((split_k == 1 && k <= 4096 && bn <= 128 && regular_groups * 4 >= regular_capacity * 3) ||

@@ -9,7 +9,7 @@ OUT=${OUT:-$HOME/llama-bench-results/bigmodels}; mkdir -p $OUT
 SAVED=${SAVED:-/tmp/claude-1000/-home-zsoltii-IdeaProjects-llama-cpp/c9d10c19-6af8-4d46-a536-b9c4650c996d/scratchpad/cuda-norot}
 BIN=$REPO/build-cuda-dev/bin/llama-bench
 export CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=1
-f() { ls $H/models--$1/snapshots/*/$2 2>/dev/null | head -1; }
+f() { for x in $H/models--$1/snapshots/*/$2; do [ -f "$x" ] && { echo $x; return; }; done; }  # skip dangling snapshot links
 declare -A M=(
  [gemma12]="$(f unsloth--gemma-4-12b-it-GGUF gemma-4-12b-it-UD-Q4_K_XL.gguf)"
  [gptoss20]="$(f unsloth--gpt-oss-20b-GGUF gpt-oss-20b-UD-Q4_K_XL.gguf)"

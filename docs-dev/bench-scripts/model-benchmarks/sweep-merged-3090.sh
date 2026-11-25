@@ -7,7 +7,7 @@
 REPO=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../.." && pwd); H=$HOME/.cache/huggingface/hub
 OUT=${1:-$HOME/llama-bench-results/sweep-merged-3090.txt}; shift
 BKS=${@:-cuda vk}
-f() { ls $H/models--$1/snapshots/*/$2 2>/dev/null | head -1; }
+f() { for x in $H/models--$1/snapshots/*/$2; do [ -f "$x" ] && { echo $x; return; }; done; }  # skip dangling snapshot links
 MODELS="
 $(f unsloth--Qwen3.5-9B-MTP-GGUF Qwen3.5-9B-UD-Q4_K_XL.gguf)
 $(f ornith-ai--Ornith-1.5-9B-GGUF Ornith-1.5-9B-Q4_K_M.gguf)
