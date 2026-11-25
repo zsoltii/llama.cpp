@@ -51,3 +51,5 @@ Model-level speed: `llama-bench` and server runs per card, depth, KV type and mo
 | `dl-drafts.sh` | Downloads the draft/MTP companion GGUFs (Gemma MTP, Qwen3.8 DFlash2, gpt-oss DFlash/EAGLE3). |
 | `gen.py` | Regenerates the measured-speed table of `docs-dev/llama-server-perf/best-commands.md` from sweep output. |
 | `tab.py` | Summarises a directory of `*.jsonl` run logs into one table. |
+| `sweep-merged-3090.sh` | Every best-commands.md model (RTX 3090 section) on the merged build, CUDA and Vulkan: f16 KV, `-ub 2048`, pp2048 / tg128 / @16k in the `bestsweep.sh` line format (2026-11-25 results: `~/llama-bench-results/sweep-merged-3090.txt`). |
+| `sweep-compare.py` | `sweep-compare.py NEW OLD`: percentage change per model/backend/column between two sweep files (e.g. merged sweep vs `bestsweep2.txt`). |

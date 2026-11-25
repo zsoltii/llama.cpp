@@ -116,3 +116,12 @@ Binaries: base builds `../llama.cpp-pr-vk-base/build-vk`, `../llama.cpp-upstream
 | `b50-oom.sh` | OOM sweep with ballast (1900-2500 MiB) on the B50: base vs oom-alloc-failed branch. |
 | `b50-final.sh` | Final B50 numbers per topic (dequant-transpose, xe2-fa-decode, f16-scratch-large-heads) and the recomposed combined tip, base vs branch. |
 | `b50-hang.sh` | Reproduction of the GPU hang seen once on the old tip (GLM q8_0 pp512 @d16384); old tip vs fixed tip. |
+
+## Merged-branch checks on the RTX 3090 (2026-11-25)
+
+| Script | What it is for / what it measures |
+|---|---|
+| `staging-depth-3090.sh` | sched-input-staging at depth with partial offload (Vulkan, 14B -ngl 24, 9B -ngl 20): staged inputs vs `GGML_SCHED_SYNC_INPUTS=1`. Neutral. |
+| `chain-3090-big.sh`, `chain-3090-rest.sh`, `chain-3090-after-big.sh` | Job chains that keep the 3090 busy back to back (sweep rows, big-model rounds, regression check) while the CPU builds. |
+| `vk-regress-3090.sh` | Old pre-merge Vulkan build vs merged build, interleaved, for the sweep's suspected regressions (GLM tg, flint pp, Muse pp) plus the Vulkan perf logger of the GLM decode. Only Muse pp was real. |
+| `vk-streamk-3090.sh` | Upstream's coopmat2 Stream-K matmul on/off (`GGML_VK_DISABLE_STREAM_K=1`) for every best-commands.md model at pp512 and pp2048. Led to the "K > 16384 and more than 2 waves: no Stream-K" rule (Muse pp2048 1427 -> 1489). |

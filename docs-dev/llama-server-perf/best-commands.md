@@ -53,6 +53,20 @@ with q8_0 KV and `-c 32768` (the specrun setting), without / with the draft.
 | Devstral-Small-2-24B (UD-Q4_K_XL) | f16 KV, no draft (none exists). pp 1957, tg 53 / 46 @16k; server tg 43 / 51 | f16 KV. pp 1772, tg 49 / 40 @16k; server tg 36 / 46 |
 | Magistral-Small-2509 (UD-Q4_K_XL) | f16 KV, no draft. pp 1958, tg 54 / 47 @16k; server tg 44 / 52 | f16 KV. pp 1780, tg 52 / 42 @16k; server tg 39 / 50 |
 
+**Re-measured on the merged `speedup` branch (2026-11-25, RTX 3090, f16 KV, `-ub 2048`, llama-bench `-r 2`; script
+`docs-dev/bench-scripts/model-benchmarks/sweep-merged-3090.sh`, compared with `sweep-compare.py`).** Nothing is slower than the table
+above on CUDA. Changes (CUDA, pp / tg / pp@16k / tg@16k): GLM REAP +2.6 / **+11.6** / +0.8 / **+9.5** % (topk-moe for 48 experts, MLA
+ROPE+CONCAT fusion), Nemotron-Bolt **+12.7** / +0.6 / +5.9 / +0.1 % (upstream merge), gemma-4-26B +2.7 / +3.1 / +1.1 / +2.3 % and
+gemma-4-12b +0.5 / +0.3 / +0.7 / +0.5 % (Gemma-4 fusions, K/V rotation), gpt-oss +2.7 % pp, the rest within +-1.2 %.
+Vulkan: Qwen3.5-9B +6.5 %, Ornith +7.3 %, Bolt +11.4 % pp (upstream merge), gemma-4-26B +3.4 / +1.6 %; Muse-Glimmer pp2048 needed the
+Stream-K rule (1427 -> 1489). The sweep rows of 2026-11-25 are in `~/llama-bench-results/sweep-merged-3090.txt`; the GLM tg / flint pp
+"drops" of that sweep did not reproduce in an interleaved old-vs-merged A/B (`vk-regress-3090.sh`: GLM tg128 130.6 -> 133.7, flint pp2048
+5235 -> 5440). Measured full pp / tg (CUDA, merged): Qwen3.5-9B 5026 / 119, Ornith 4998 / 124, Phi-4 3028 / 85, gemma-12b 3446 / 86,
+gemma-26B 7106 / 148, Lightning 7436 / 199, Bolt 9344 / 140, flint Q3_K_XL 7280 / 153, flint IQ3_XXS 6867 / 159, gpt-oss 7870 / 210,
+GLM 5679 / 157, Qwen3-14B 2972 / 83, Qwen3.8-27B 1722 / 48, Laguna 6707 / 185, LFM2.5 10427 / 264, Muse 1658 / 48, Devstral 1949 / 53,
+Magistral 1957 / 54.
+
+
 
 
 

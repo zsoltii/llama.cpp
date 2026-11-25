@@ -37,3 +37,10 @@ Profiling and analysis helpers: Vulkan perf-logger parsers (the maintained `vkpr
 | Script | What it is for / what it measures |
 |---|---|
 | `q.c` | Small Vulkan program that lists the cooperative-matrix (coopmat) shapes/types of the device (what the driver exposes for FA/MMQ). |
+
+## Bigger models on the RTX 3090 (2026-11-25)
+
+| Script | What it is for / what it measures |
+|---|---|
+| `bigmodels-3090.sh` | Per model of the larger 24 GB set: fusion switches off/on (`GGML_CUDA_DISABLE_FUSION_ALIAS` / `_NORM_SCALAR_FUSION` / `_REPEAT_GET_ROWS`), K/V rotation before/after (libs saved before the port, selected with LD_LIBRARY_PATH), and a `GGML_CUDA_OP_PROF` tg64 profile saved per model. Results: Nemotron-Lightning tg +8.6 % with the fusions; gpt-oss, Devstral, Magistral, Muse neutral. |
+| `rot-ab-3090.sh` | A/B of the K/V block rotation port (#32407) on 14B, 9B, gemma-26B, GLM at f16/q8_0, depth 0 and 16384, prefill and decode. Gemma-26B f16 prefill +1..5 %, others +-1 % (the -2.2 % gpt-oss reading of the first run was noise: none 5336, rotation 5332 at pp512 d8192). |
