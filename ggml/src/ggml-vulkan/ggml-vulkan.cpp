@@ -1853,6 +1853,23 @@ static uint32_t ggml_vk_gated_delta_net_shmem_size(uint32_t v, bool coopmat2) {
     return qk + state + p_inv + delta_solved + lower + scan;
 }
 
+
+// Run the K loop of the coopmat matmul on Intel one 8x16x16 MMA step per iteration instead of fully unrolled: fewer fragments
+// live, accumulators stay in place. GGML_VK_INTEL_MM_KLOOP=0 disables (A/B tests).
+static uint32_t ggml_vk_intel_matmul_kstep() {
+    static const char * env = getenv("GGML_VK_INTEL_MM_KLOOP");
+    static const uint32_t kloop = env ? (uint32_t) atoi(env) : 1u;
+    return kloop;
+}
+
+// Row padding (in dwords) of the shared A/B tiles of the coopmat matmul on Intel. 0 keeps every fragment load aligned
+// to the 64 B GRF; the generic default of 4 is 3-8 % slower on Mesa ANV. GGML_VK_INTEL_SHMEM_PAD overrides (A/B tests).
+static uint32_t ggml_vk_intel_shmem_pad() {
+    static const char * env = getenv("GGML_VK_INTEL_SHMEM_PAD");
+    static const uint32_t pad = env ? (uint32_t) atoi(env) : 0u;
+    return pad;
+}
+
 static bool ggml_vk_matmul_shmem_support(const vk_device& device, const std::vector<uint32_t>& warptile, bool mul_mat_id, ggml_type src0_type) {
 
     uint32_t lut_size = 0;
@@ -1893,9 +1910,8 @@ static bool ggml_vk_matmul_shmem_support(const vk_device& device, const std::vec
 
     // Needs to be kept up to date on shader changes
     // Needs to stay aligned with ggml_vk_mul_mm_spec.
-    const bool intel_shmem_stride_pad_zero = device->vendor_id == VK_VENDOR_ID_INTEL && device->coopmat_support &&
-                                              device->driver_id == vk::DriverId::eIntelProprietaryWindows;
-    const uint32_t bank_conflict_offset = intel_shmem_stride_pad_zero ? 0 : (device->coopmat_support ? 8 : 1);
+    const bool intel_coopmat = device->vendor_id == VK_VENDOR_ID_INTEL && device->coopmat_support;
+    const uint32_t bank_conflict_offset = intel_coopmat ? 2 * (ggml_vk_intel_shmem_pad()) : (device->coopmat_support ? 8 : 1);
     const uint32_t type_size = device->fp16 ? sizeof(ggml_fp16_t) : sizeof(float);
     const uint32_t warps = warptile[0] / warptile[10];
 
@@ -2655,10 +2671,14 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
 
     auto const &ggml_vk_mul_mm_spec = [&device](std::vector<uint32_t> spec, bool aligned) {
         spec.push_back(aligned ? 1u : 0u);  // constantID=11: ALIGNED
-        if (device->vendor_id == VK_VENDOR_ID_INTEL && device->coopmat_support &&
-            device->driver_id == vk::DriverId::eIntelProprietaryWindows) {
-            spec.push_back(0u);  // constantID=12: SHMEM_STRIDE_PAD = 0
-            spec.push_back(1u);  // constantID=13: APPLY_SLM_A_RESHAPE = true
+        if (device->vendor_id == VK_VENDOR_ID_INTEL && device->coopmat_support) {
+            // Row stride of 16 dwords (a multiple of the 64 B GRF) for the shared tiles. On Mesa ANV the padded
+            // default of 4 makes every A/B fragment load unaligned: Arc Pro B50 q4_K 4096x512x14336 18.6 -> 19.6 TFLOPS.
+            spec.push_back(ggml_vk_intel_shmem_pad());  // constantID=12: SHMEM_STRIDE_PAD
+            // The blocked A layout only helps the proprietary driver (Mesa: same speed with pad 0).
+            spec.push_back(device->driver_id == vk::DriverId::eIntelProprietaryWindows ? 1u : 0u);  // constantID=13: APPLY_SLM_A_RESHAPE
+            spec.resize(16);                                                                         // constantID=14 unused, 15: stream_k (set later)
+            spec.push_back(0u);                                                                      // constantID=16: K_LOOP (f16/f32/bf16 A: 2 % slower as a loop)
         }
         return spec;
     };
@@ -2666,10 +2686,11 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
     auto const &ggml_vk_mul_mm_spec_quant = [&device](std::vector<uint32_t> spec, bool aligned, uint32_t type) {
         spec.push_back(aligned ? 1u : 0u);  // constantID=11: ALIGNED
         spec.push_back(type);               // constantID=12: MmTypeA
-        if (device->vendor_id == VK_VENDOR_ID_INTEL && device->coopmat_support &&
-            device->driver_id == vk::DriverId::eIntelProprietaryWindows) {
-            spec.push_back(0u);  // constantID=13: SHMEM_STRIDE_PAD = 0
-            spec.push_back(1u);  // constantID=14: APPLY_SLM_A_RESHAPE = true
+        if (device->vendor_id == VK_VENDOR_ID_INTEL && device->coopmat_support) {
+            spec.push_back(ggml_vk_intel_shmem_pad());  // constantID=13: SHMEM_STRIDE_PAD (see above)
+            spec.push_back(device->driver_id == vk::DriverId::eIntelProprietaryWindows ? 1u : 0u);  // constantID=14: APPLY_SLM_A_RESHAPE
+            spec.resize(16);                                                                         // constantID=15: stream_k (set later)
+            spec.push_back(ggml_vk_intel_matmul_kstep());                                            // constantID=16: K_LOOP
         }
         return spec;
     };

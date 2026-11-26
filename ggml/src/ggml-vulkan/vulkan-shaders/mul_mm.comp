@@ -208,6 +208,9 @@ const bool APPLY_SLM_A_RESHAPE = false;
 #ifndef MUL_MAT_ID
 layout(constant_id = 15) const bool stream_k = false;
 #endif
+// true: the coopmat K loop runs one MMA step (TK) per iteration as a real loop instead of being fully unrolled (fewer live
+// fragment registers, in-place accumulators; Intel Xe2: +5 %).
+layout(constant_id = 16) const bool K_LOOP = false;
 #define SHMEM_STRIDE (BK / 2 + SHMEM_STRIDE_PAD)
 
 shared FLOAT_TYPEV2 buf_a[BM * SHMEM_STRIDE];
@@ -423,16 +426,21 @@ void main() {
 #ifdef MUL_MAT_ID
         if (warp_c < required_warp_c) {
 #endif
-        [[unroll]] for (uint i = 0; i < BK; i += TK) {
-            [[unroll]] for (uint cm_row = 0; cm_row < cms_per_row; cm_row++) {
-                // Load from shared into cache
-                coopMatLoad(cache_a, buf_a, a_shmem_index(warp_r * WM + cm_row * TM, i / 2), a_shmem_stride(), gl_CooperativeMatrixLayoutRowMajor);
-
-                [[unroll]] for (uint cm_col = 0; cm_col < cms_per_col; cm_col++) {
-                    coopMatLoad(cache_b, buf_b, (warp_c * WN + cm_col * TN) * SHMEM_STRIDE + i / 2, SHMEM_STRIDE, gl_CooperativeMatrixLayoutColumnMajor);
-
-                    sums[cm_col * cms_per_row + cm_row] = coopMatMulAdd(cache_a, cache_b, sums[cm_col * cms_per_row + cm_row]);
-                }
+#define COOPMAT_K_STEP(i) \
+        [[unroll]] for (uint cm_row = 0; cm_row < cms_per_row; cm_row++) { \
+            coopMatLoad(cache_a, buf_a, a_shmem_index(warp_r * WM + cm_row * TM, (i) / 2), a_shmem_stride(), gl_CooperativeMatrixLayoutRowMajor); \
+            [[unroll]] for (uint cm_col = 0; cm_col < cms_per_col; cm_col++) { \
+                coopMatLoad(cache_b, buf_b, (warp_c * WN + cm_col * TN) * SHMEM_STRIDE + (i) / 2, SHMEM_STRIDE, gl_CooperativeMatrixLayoutColumnMajor); \
+                sums[cm_col * cms_per_row + cm_row] = coopMatMulAdd(cache_a, cache_b, sums[cm_col * cms_per_row + cm_row]); \
+            } \
+        }
+        if (K_LOOP) {
+            [[dont_unroll]] for (uint i = 0; i < BK; i += TK) {
+                COOPMAT_K_STEP(i)
+            }
+        } else {
+            [[unroll]] for (uint i = 0; i < BK; i += TK) {
+                COOPMAT_K_STEP(i)
             }
         }
 #ifdef MUL_MAT_ID
