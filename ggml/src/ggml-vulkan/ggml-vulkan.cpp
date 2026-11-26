@@ -9822,6 +9822,12 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
     // the f16 scratch is a plain f16 K/V, so the Xe kernel can read it too
     bool xe_fa_supported_dtype = q->type == GGML_TYPE_F32 && k_type_eff == GGML_TYPE_F16 && v_type_eff == GGML_TYPE_F16 &&
                                  mask != nullptr && mask->type == GGML_TYPE_F16;
+    // The Xe kernel on the f16 scratch of a quantized cache wins for head sizes 64 and 256/512 and loses for 128. Arc Pro B50,
+    // pp2048 and pp2048 @ d16384 (Xe -> coopmat1 FA), t/s: Qwen3-14B q8_0 564 -> 617 / 222 -> 248, Phi-4 q8_0 550 -> 600 / 219 -> 244,
+    // Muse iq4_nl 327 -> 332 / 246 -> 255; against gpt-oss (hd64) q8_0 @ d16384 477 -> 577, LFM iq4_nl 548 -> 602, gemma-4-26B 309 -> 401.
+    if (use_dequant_kv && !kv_raw_strided && HSK == 128) {
+        xe_fa_supported_dtype = false;
+    }
     xe_fa_opt = xe_fa_supported_platform && xe_fa_supported_usage && xe_fa_supported_dtype;
     std::pair<vk_pipeline, vk_pipeline> xe_fa_pipeline_dual_phases = { nullptr , nullptr };
     vk_pipeline xe_fa_pipeline = nullptr;
