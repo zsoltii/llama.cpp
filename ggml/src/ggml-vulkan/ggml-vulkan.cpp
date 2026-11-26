@@ -4449,12 +4449,21 @@ void ggml_vk_load_shaders(vk_device& device, vk_pipeline requested) {
                 device->subgroup_min_size <= 16u && device->subgroup_max_size >= 16u) {
                 gdn_subgroup_size = 16u;
             }
-            const bool gdn_packed_rows = S_V == 128u && device->vendor_id == VK_VENDOR_ID_NVIDIA &&
-                gdn_subgroup_size == 32u && device->subgroup_arithmetic && device->subgroup_clustered;
+            // Intel Xe2: 8 lanes per column (two columns per SIMD16 subgroup, clustered reduction) with four adjacent
+            // rows per lane (vec4 loads): Arc Pro B50 GATED_DELTA_NET 32 heads x 512 tokens 3134 -> 1522 us, one token 9.5 -> 6.6 us.
+            const bool gdn_xe2 = device->vendor_id == VK_VENDOR_ID_INTEL && device->architecture == INTEL_XE2 &&
+                                 device->subgroup_arithmetic && device->subgroup_clustered && gdn_subgroup_size == 16u &&
+                                 getenv("GGML_VK_DISABLE_GDN_XE2") == nullptr;
+            const bool gdn_packed_rows = (S_V == 128u && device->vendor_id == VK_VENDOR_ID_NVIDIA &&
+                gdn_subgroup_size == 32u && device->subgroup_arithmetic && device->subgroup_clustered) ||
+                (S_V == 128u && gdn_xe2);
             uint32_t lanes_per_column;
             if (device->vendor_id == VK_VENDOR_ID_INTEL) {
                 // Intel Xe: full-width reduction (min rows/lane) ~10x over the COLS_PER_WG=8 rule.
                 lanes_per_column = std::min(gdn_subgroup_size, S_V);
+                if (gdn_xe2) {
+                    lanes_per_column = std::min(8u, S_V);
+                }
             } else if (S_V >= 128u && device->subgroup_clustered) {
                 lanes_per_column = gdn_packed_rows ? 8u : std::max(1u, gdn_subgroup_size / 8u);
             } else {
