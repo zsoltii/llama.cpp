@@ -9941,9 +9941,11 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
     // Intel Xe2 (Arc Pro B50, decode/verify with kv=20736): the grid of a few rows is tiny and a long KV split into only
     // ~2 workgroups per core leaves the GPU latency-bound: 16 per core (32 for coopmat1) is 2-3x faster, with splits of at
     // least 128 keys. e.g. q8_0 1/2/3 tokens 731/1361/2021 -> 664/1199/1789 us against 16 per core and 256 keys.
-    // Decode/verify only (at most 4 tokens, whatever the GQA rows N make of them): a prefill grid is large enough, and
-    // more splits only add reduce work (MLA q8_0 prefill +5%). Qwen3-14B (gqa 5) and gpt-oss (gqa 8) decode have N > 4.
-    const bool fa_xe2 = ctx->device->vendor_id == VK_VENDOR_ID_INTEL && ctx->device->architecture == INTEL_XE2 && neq1 <= 4;
+    // Decode/verify and small ubatches (at most 256 query tokens, whatever the GQA rows N make of them): a big prefill grid is
+    // large enough, and more splits only add reduce work (MLA q8_0 prefill +5%). Qwen3-14B (gqa 5) and gpt-oss (gqa 8) decode
+    // have N > 4. -ub 128 prefill @ d16384, 4 tokens -> 256 tokens limit, t/s: Devstral 122.5 -> 129.4, Magistral 122.6 -> 129.8,
+    // flint 173 -> 179 (pp at depth 0 -0.9 % for the 24B models, the others unchanged).
+    const bool fa_xe2 = ctx->device->vendor_id == VK_VENDOR_ID_INTEL && ctx->device->architecture == INTEL_XE2 && neq1 <= 256;
     if (fa_xe2) {
         fa_wg_per_core = tuning_params.path == FA_COOPMAT1 ? 32u : 16u;
     }
