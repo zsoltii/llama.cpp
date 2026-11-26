@@ -1409,10 +1409,15 @@ static vk_fa_tuning_params get_fa_tuning_params_scalar(const vk_device& device, 
     return result;
 }
 
-// M size of the coopmat1 FA shapes (MxNxK = Mx16x16): the shader (flash_attn_cm1.comp) uses 16. Devices that only
-// support 8x16x16 (Intel Xe2) have no coopmat1 FA here and use the scalar / Xe FA kernels (0 = not supported).
+// M size of the coopmat1 FA shapes (MxNxK = Mx16x16): 16 when supported, else 8 (e.g. Intel Xe2), 0 if neither
 static uint32_t ggml_vk_fa_cm1_m(const vk_device& device, bool f32acc) {
-    return (f32acc ? device->coopmat_support_16x16x16_f32acc : device->coopmat_support_16x16x16_f16acc) ? 16 : 0;
+    if (f32acc ? device->coopmat_support_16x16x16_f32acc : device->coopmat_support_16x16x16_f16acc) {
+        return 16;
+    }
+    if (f32acc ? device->coopmat_support_8x16x16_f32acc : device->coopmat_support_8x16x16_f16acc) {
+        return 8;
+    }
+    return 0;
 }
 
 static vk_fa_tuning_params get_fa_tuning_params_coopmat1(const vk_device& device, uint32_t hsk, uint32_t hsv, uint32_t n_rows, uint32_t n_kv, ggml_type k_type, ggml_type v_type, bool f32acc, uint32_t qk_ratio = 0, bool allow_flip = false) {
@@ -9930,8 +9935,9 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
     // Intel Xe2 (Arc Pro B50, decode/verify with kv=20736): the grid of a few rows is tiny and a long KV split into only
     // ~2 workgroups per core leaves the GPU latency-bound: 16 per core (32 for coopmat1) is 2-3x faster, with splits of at
     // least 128 keys. e.g. q8_0 1/2/3 tokens 731/1361/2021 -> 664/1199/1789 us against 16 per core and 256 keys.
-    // Decode/verify only: a prefill grid is large enough, and more splits only add reduce work (MLA q8_0 prefill +5%).
-    const bool fa_xe2 = ctx->device->vendor_id == VK_VENDOR_ID_INTEL && ctx->device->architecture == INTEL_XE2 && N <= 4;
+    // Decode/verify only (at most 4 tokens, whatever the GQA rows N make of them): a prefill grid is large enough, and
+    // more splits only add reduce work (MLA q8_0 prefill +5%). Qwen3-14B (gqa 5) and gpt-oss (gqa 8) decode have N > 4.
+    const bool fa_xe2 = ctx->device->vendor_id == VK_VENDOR_ID_INTEL && ctx->device->architecture == INTEL_XE2 && neq1 <= 4;
     if (fa_xe2) {
         fa_wg_per_core = tuning_params.path == FA_COOPMAT1 ? 32u : 16u;
     }
@@ -10412,15 +10418,18 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
 // so no GQA block formed and every head read the whole K/V cache. The heads are split into the fewest groups that fit a
 // block, and each group is a virtual KV head (stride 0) that reads the same K/V: the cache is read `groups` times instead
 // of once per head. Arc Pro B50, kv 32768, 20 heads, us: f16 3051 -> 1297, q8_0 2816 -> 1863, iq4_nl 3397 -> 1685.
-// On by default on AMD only (RX 6900 XT, GLM-4.7-Flash tg64 @ d16384: f16 50.0 -> 53.0, q8_0 41.0 -> 46.2 t/s; no effect on
-// NVIDIA). The Xe FA kernel does not take virtual heads, so on Intel Xe2 an f16 cache is 6x slower with it (kv 32768,
-// nb 1: 2.4 -> 14.4 ms) and q8_0 2x slower. GGML_VK_FA_MLA_SPLIT=1 forces it on, =0 off.
+// On by default on AMD (RX 6900 XT, GLM-4.7-Flash tg64 @ d16384: f16 50.0 -> 53.0, q8_0 41.0 -> 46.2 t/s; no effect on
+// NVIDIA) and on Intel Xe2 with a quantized K. The Xe FA kernel does not take virtual heads, so on Intel Xe2 an f16 cache is
+// 6x slower with it (kv 32768, nb 1: 2.4 -> 14.4 ms). GGML_VK_FA_MLA_SPLIT=1 forces it on, =0 off.
 void ggml_vk_flash_attn(ggml_backend_vk_context * ctx, vk_context& subctx, const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask, const ggml_tensor * sinks, ggml_tensor * dst) {
     static const int mla_split_env = [] {
         const char * env = getenv("GGML_VK_FA_MLA_SPLIT");
         return env ? atoi(env) : -1;
     }();
-    const bool mla_split_on = mla_split_env > 0 || (mla_split_env < 0 && ctx->device->vendor_id == VK_VENDOR_ID_AMD);
+    // Intel Xe2 with a quantized K: Arc Pro B50, GLM-4.7-Flash-REAP tg32 @ d16384 q8_0 11.6 -> 16.4, iq4_nl 8.2 -> 17.0 t/s
+    const bool mla_split_xe2 = ctx->device->vendor_id == VK_VENDOR_ID_INTEL && ctx->device->architecture == vk_device_architecture::INTEL_XE2 &&
+                               ggml_is_quantized(k->type);
+    const bool mla_split_on = mla_split_env > 0 || (mla_split_env < 0 && (ctx->device->vendor_id == VK_VENDOR_ID_AMD || mla_split_xe2));
     if (mla_split_on && k->ne[2] == 1 && v->ne[2] == 1 && q->ne[1] <= 8 && q->ne[2] > 1 && (!mask || mask->ne[2] <= 1) &&
             k->ne[3] == q->ne[3] && v->ne[3] == q->ne[3]) {
         const bool f32acc = !ctx->device->fp16 || !ggml_vk_prec_allows_f16acc(ggml_prec_get_acc(dst)) || k->type == GGML_TYPE_BF16;

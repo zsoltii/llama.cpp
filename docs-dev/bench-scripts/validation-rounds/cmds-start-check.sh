@@ -3,16 +3,18 @@
 # docs-dev/llama-server-perf/best-commands.md (port replaced by 8199, build dir replaced by BINDIR, default build-cuda-dev / build-vk-merge),
 # waits for /health, runs one 64-token chat completion (draft/MTP active when the command has it), prints the server's pp/tg/draft
 # acceptance, then stops the server with SIGTERM. One line per model: OK or the failure reason.
+# SECTION env: instead of "### Commands: BACKEND" use the card section whose heading starts with it, e.g. SECTION="## Intel Arc Pro B50" (its Vulkan1 is the B50)
 # Vulkan: do not set GGML_VK_VISIBLE_DEVICES, the commands use -dev Vulkan1 (the 3090 behind the T1200)
 cd $(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../..
 BK=${1:-CUDA}; DEFBIN=build-cuda-dev; [ $BK = Vulkan ] && DEFBIN=build-vk-merge; BD=${2:-$DEFBIN}
-R=$HOME/llama-bench-results/cmds-check; mkdir -p $R
-python3 - "$BK" "$BD" "$R" <<'PY'
+R=$HOME/llama-bench-results/cmds-check${SECTION:+-card}; mkdir -p $R
+python3 - "$BK" "$BD" "$R" "$SECTION" <<'PY'
 import re,sys
-bk,bd,R=sys.argv[1:4]
+bk,bd,R,section=sys.argv[1:5]
 t=open('docs-dev/llama-server-perf/best-commands.md').read()
-sec=t.split('### Commands: '+bk)[1].split('### Commands:')[0].split('\n## ')[0]
-for i,(n,c) in enumerate(re.findall(r'\*\*(.+?)\*\*\n\n```\n(.+?)\n```',sec,re.S)):
+if section: sec=t.split('\n'+section)[1].split('\n## ')[0]
+else: sec=t.split('### Commands: '+bk)[1].split('### Commands:')[0].split('\n## ')[0]
+for i,(n,c) in enumerate(re.findall(r'\*\*(.+?)\*\*[^\n]*\n\n```\n(.+?)\n```',sec,re.S)):
     c=re.sub(r'build-[a-z0-9-]+/bin/',bd+'/bin/',c); c=re.sub(r'--port \d+','--port 8199',c)
     open(f'{R}/{bk}-{i:02d}.cmd','w').write(c); open(f'{R}/{bk}-{i:02d}.name','w').write(n)
 PY
