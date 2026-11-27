@@ -33,6 +33,7 @@
 #include <ctime>
 #include <future>
 #include <fstream>
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -84,7 +85,8 @@ static void init_tensor_uniform(ggml_tensor * tensor, float min = -1.0f, float m
     std::vector<float> data(nels);
     {
         // parallel initialization
-        static const size_t n_threads = std::max<size_t>(1, std::min<size_t>(nels/1024, std::min<size_t>(4, N_THREADS/2)));
+        static const size_t n_threads_all = std::max<size_t>(1, (size_t) N_THREADS);
+        const size_t n_threads = std::max<size_t>(1, std::min<size_t>(nels/1024, n_threads_all));
 
         auto init_thread = [&](size_t start, size_t end) {
             thread_local std::default_random_engine gen(std::random_device{}());
@@ -138,7 +140,7 @@ static void init_tensor_uniform(ggml_tensor * tensor, float min = -1.0f, float m
             };
 
             const size_t min_blocks_per_thread = 1;
-            const size_t n_quant_threads = std::min<size_t>(std::max<size_t>(N_THREADS/2, 1),
+            const size_t n_quant_threads = std::min<size_t>(std::max<size_t>(N_THREADS, 1),
                                                             std::max<size_t>(1, n_blocks / min_blocks_per_thread));
 
             if (n_quant_threads == 1) {
@@ -1678,6 +1680,21 @@ struct test_case {
         print_test_result_locked(output_printer, result);
 
         return test_passed ? test_status_t::OK : test_status_t::FAIL;
+    }
+
+    // true when eval_perf would not skip this case because of the op name filter
+    bool is_selected(const char * op_names_filter) {
+        ggml_init_params params = {
+            /* .mem_size = */ ggml_tensor_overhead()*128 + ggml_graph_overhead_custom(8192, false),
+            /* .mem_base = */ NULL,
+            /* .no_alloc = */ true,
+        };
+        const bool use_weights = use_weight_context();
+        ggml_context_ptr ctx(ggml_init(params));
+        ggml_context_ptr ctx_weights(use_weights ? ggml_init(params) : nullptr);
+        ggml_tensor * out = build_graph(ctx.get(), ctx_weights.get());
+        current_op_name   = op_desc(out);
+        return matches_filter(out, op_names_filter);
     }
 
     bool eval_perf(ggml_backend_t backend, const char * op_names_filter, printer * output_printer) {
@@ -15644,7 +15661,23 @@ static bool test_backend(ggml_backend_t backend, ggml_backend_dev_t dev, test_mo
     }
 
     if (mode == MODE_PERF) {
+        // TEST_ARG_PROGRESS=1: "[perf done/selected]" with the elapsed time and the case on stderr before each case
+        const bool progress = std::getenv("TEST_ARG_PROGRESS") != nullptr;
+        size_t n_sel = 0;
+        if (progress) {
+            for (auto & test : test_cases) {
+                if (test->is_selected(op_names_filter)) {
+                    n_sel++;
+                }
+            }
+        }
+        const auto t_start = std::chrono::steady_clock::now();
+        size_t n_done = 0;
         for (auto & test : test_cases) {
+            if (progress && test->is_selected(op_names_filter)) {
+                const double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+                fprintf(stderr, "[perf %zu/%zu %.0fs] %s\n", ++n_done, n_sel, el, test->vars().c_str());
+            }
             test->eval_perf(backend, op_names_filter, output_printer);
         }
         return true;
@@ -15786,6 +15819,7 @@ static void usage(char ** argv) {
 }
 
 int main(int argc, char ** argv) {
+    setvbuf(stdout, nullptr, _IOLBF, 0); // results show up at once when stdout is a pipe or a file
     test_mode mode = MODE_TEST;
     output_formats output_format = CONSOLE;
     const char * op_names_filter = nullptr;
