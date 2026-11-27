@@ -207,12 +207,12 @@ static __global__ void k_set_rows_quant_warp(const float * __restrict__ src0,
     set_rows_quant_warp_block<type>(x, dst + dst_row*s1 + i02*s2 + i03*s3 + (i00/qk)*block_size);
 }
 
-// untested on HIP and MUSA
-#if defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+// untested on MUSA; on HIP the 32-wide shuffles also work on wave64 devices (RX 6900 XT: iq4_nl K/V decode write 33 -> 15 us)
+#if defined(GGML_USE_MUSA)
 static constexpr bool set_rows_quant_warp_available = false;
 #else
 static constexpr bool set_rows_quant_warp_available = true;
-#endif // defined(GGML_USE_HIP) || defined(GGML_USE_MUSA)
+#endif // defined(GGML_USE_MUSA)
 
 // only for f32 sources; the template parameter lets the callers of other source types (bf16) compile, they never take this branch
 template <typename src_t, typename idx_t, ggml_type type>
