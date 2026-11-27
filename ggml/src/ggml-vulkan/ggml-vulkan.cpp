@@ -1652,6 +1652,13 @@ static std::vector<uint32_t> get_fa_spec_constants(const vk_fa_pipeline_state& s
     };
 }
 
+// GGML_VK_XE2_FA_LEGACY=1: the upstream Xe FA parameters on Xe2 (A/B tests): 32 key columns per step, Q fully in registers,
+// and no Xe kernel on the f16 scratch of a quantized cache for head size 128.
+static bool xe2_fa_legacy_params() {
+    static const bool legacy = getenv("GGML_VK_XE2_FA_LEGACY") != nullptr;
+    return legacy;
+}
+
 static vk_xe_fa_tuning_params get_xe_fa_tuning_params(const vk_device_struct * device, const vk_xe_fa_pipeline_state& pipeline_state, bool use_prefill) {
     vk_xe_fa_tuning_params params {};
     size_t shmem_sz = 0;
@@ -1687,6 +1694,13 @@ static vk_xe_fa_tuning_params get_xe_fa_tuning_params(const vk_device_struct * d
         uint32_t output_div = hsk > 256 ? 8 : hsk > 160 ? 4 : hsk > 64 ? 2 : 1;
         uint32_t p_per_iter = intel_gpu ? (hsk > 256 ? 16 : 32) : 16;
         uint32_t q_in_reg = hsk > 512 ? hsk - 384 : std::min(128u, hsk);
+        // Xe2: the SIMD16 kernel spilled 177 GRF with 32 key columns per step and 128 Q elements per row in registers
+        // (128 GRF per thread). 16 columns per step and 16 Q elements in registers: Arc Pro B50 hd128 prefill
+        // 4096x4096 f16 5.3 -> 11.7 TFLOPS. Not for head size > 256 (GLM MLA 576: -6 % pp).
+        if (!xe2_fa_legacy_params() && device->architecture == INTEL_XE2 && hsk <= 256) {
+            p_per_iter = 16;
+            q_in_reg = std::min(q_in_reg, 16u);
+        }
         uint32_t q_in_shmem = hsk - q_in_reg;
         uint32_t wg_row = 256u / output_div;
         uint32_t gqa_fold = (pipeline_state.multi_head_mask || qk_ratio != pv_ratio) ? 1 : 16;
@@ -9852,10 +9866,12 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
     // the f16 scratch is a plain f16 K/V, so the Xe kernel can read it too
     bool xe_fa_supported_dtype = q->type == GGML_TYPE_F32 && k_type_eff == GGML_TYPE_F16 && v_type_eff == GGML_TYPE_F16 &&
                                  mask != nullptr && mask->type == GGML_TYPE_F16;
-    // The Xe kernel on the f16 scratch of a quantized cache wins for head sizes 64 and 256/512 and loses for 128. Arc Pro B50,
+    // The Xe kernel on the f16 scratch of a quantized cache wins for head sizes 64 and 256/512 and, with the upstream parameters,
+    // loses for 128 (kept for other Intel parts; on Xe2 the retuned parameters of get_xe_fa_tuning_params win at hd128 too:
+    // Qwen3-14B q8_0 pp2048 661 -> 672, @d8192 367 -> 463, Phi-4 359 -> 449, Muse 304 -> 333, Devstral 172 -> 186). Arc Pro B50,
     // pp2048 and pp2048 @ d16384 (Xe -> coopmat1 FA), t/s: Qwen3-14B q8_0 564 -> 617 / 222 -> 248, Phi-4 q8_0 550 -> 600 / 219 -> 244,
     // Muse iq4_nl 327 -> 332 / 246 -> 255; against gpt-oss (hd64) q8_0 @ d16384 477 -> 577, LFM iq4_nl 548 -> 602, gemma-4-26B 309 -> 401.
-    if (use_dequant_kv && !kv_raw_strided && HSK == 128) {
+    if (use_dequant_kv && !kv_raw_strided && HSK == 128 && (xe2_fa_legacy_params() || ctx->device->architecture != INTEL_XE2)) {
         xe_fa_supported_dtype = false;
     }
     xe_fa_opt = xe_fa_supported_platform && xe_fa_supported_usage && xe_fa_supported_dtype;

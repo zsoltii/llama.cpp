@@ -424,6 +424,8 @@ Left out because they still need CPU offload: Nemotron-3.5-Lightning-30B, Laguna
 
 **2026-11-26 B50 matmul update** (finding 43 in `b50-results.md`: shared tile stride pad 0 and a real K loop for the quantized coopmat matmul, `b50-env-ab.sh`, pp2048 before -> after): Qwen3.5-9B 975 -> 1025, Phi-4 601 -> 640, Qwen3-14B 619 -> 661, gemma-12b 596 -> 628, gemma-26B 568 -> 603, gpt-oss 807 -> 840, GLM 241 -> 259, LFM2.5 730 -> 924, Muse 333 -> 357, Devstral 207 -> 224, Magistral 208 -> 225, flint 212 -> 218, Nemotron-Bolt 2376 -> 2494, Qwen3.8-27B 296 -> 310 (decode unchanged); the 41k-token attachment test prompt processes at 522 instead of 505 t/s with bit-identical outputs; test-backend-ops 23772/23772, wiki QA 25/25 + 5/5, attach 0/6 loops, all commands start.
 
+**2026-11-27 B50 attention update** (findings 44 and 45 in `b50-results.md`: GATED_DELTA_NET with 8 lanes per column and packed rows, Xe prefill FA with `p_per_iter` 16 and Q mostly in shared memory on Xe2, the Xe kernel now also on the f16 scratch of a quantized cache at head size 128; `b50-env-ab.sh`, pp2048 at depth 16384, before -> after): Phi-4 250 -> 342, Qwen3-14B 254 -> 352, Devstral 132 -> 155, Magistral 132 -> 155, Muse 271 -> 312, Ornith 667 -> 758, flint 181 -> 193, gemma-12b 364 -> 392, LFM2.5 729 -> 763, gpt-oss 593 -> 617, gemma-26B 421 -> 433, Nemotron-Bolt 1406 -> 1446, GLM unchanged; at depth 0 +1..9 % (gemma-12b 630 -> 688), Qwen3.5-9B +3 % from the delta-net scan; the 41k-token attachment prompt processes at 632 instead of 535 t/s; decode unchanged; test-backend-ops 23772/23772, wiki QA 25/25 + 5/5, attach 0/6 loops.
+
 **Qwen3.5-9B (MTP)** (tg 43 with MTP (29 without); f16 KV, 175104 tokens; decode @100k 15.9 (q8_0 15.4))
 
 ```

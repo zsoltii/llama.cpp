@@ -2,7 +2,7 @@
 # b50-env-ab.sh: Intel Arc Pro B50 (Vulkan1), every model of the B50 section of best-commands.md with its own -ub / KV type:
 # ONE build, two environment settings (A: $ENVA, B: $ENVB, e.g. ENVA="GGML_VK_INTEL_SHMEM_PAD=4" ENVB=""), interleaved A B / B A,
 # pp2048 (depth 0) only - for shader / matmul changes that do not touch decode.
-# usage: [ONLY=regex on the model name] [BUILD=build dir] [ENVA=..] [ENVB=..] b50-env-ab.sh [OUT]
+# usage: [ONLY=regex on the model name] [DEPTH=KV depth, default 0] [BUILD=build dir] [ENVA=..] [ENVB=..] b50-env-ab.sh [OUT]
 cd $(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../..
 OUT=${1:-$HOME/llama-bench-results/b50-env-ab.txt}
 python3 - > $OUT.models <<'PY'
@@ -19,7 +19,7 @@ for n,c in re.findall(r'\*\*(.+?)\*\*[^\n]*\n\n```\n(.+?)\n```',sec,re.S):
 PY
 cat $OUT.models
 run() { # env model kv ub
-  env $1 ${BUILD:-build-vk-merge}/bin/llama-bench -m $2 -dev Vulkan1 -p 2048 -n 0 -ub $4 -b $4 -ctk $3 -ctv $3 -fa 1 -ngl 99 -r 2 -o csv 2>/dev/null | python3 -c "
+  env $1 ${BUILD:-build-vk-merge}/bin/llama-bench -m $2 -dev Vulkan1 -p 2048 -n 0 -d ${DEPTH:-0} -ub $4 -b $4 -ctk $3 -ctv $3 -fa 1 -ngl 99 -r 2 -o csv 2>/dev/null | python3 -c "
 import csv,sys
 for r in csv.DictReader(sys.stdin):
     print('pp2048=%.2f' % float(r['avg_ts']))
