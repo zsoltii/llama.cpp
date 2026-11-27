@@ -10005,6 +10005,22 @@ static void ggml_vk_flash_attn_impl(ggml_backend_vk_context * ctx, vk_context& s
     if (fa_xe2) {
         fa_wg_per_core = tuning_params.path == FA_COOPMAT1 ? 32u : 16u;
     }
+    // AMD RDNA2 (RX 6900 XT, RADV) single-token decode: the best number of split-KV workgroups per CU depends on the cache.
+    // llama-bench tg32 @ d16384, workgroups per CU 1 / 2 (default) / 4 / 8, t/s: f16 cache 1 is best (Ornith 57.0 / 55.8 / 56.2 / 53.0,
+    // gemma-4-26B 69.2 / 67.4 / 64.4 / 62.5, gemma-4-12b 43.8 / 43.0 / 42.0 / 41.2, Bolt 66.6 / 65.7 / 64.5 / 60.9), the MLA head
+    // groups of GLM (head size 576) too (35.9 / 34.8 / 31.4 / 31.1); a quantized cache with head size <= 128 prefers 4
+    // (Qwen3-14B q8_0 33.8 / 36.4 / 37.8 / 36.9, LFM2.5 107.9 / 112.4 / 114.5 / 112.6, Muse 23.4 / 24.6 / 25.1 / 25.1, Devstral 23.0 / 24.1 / 24.4 / 24.2).
+    // Head size 256 (Qwen3.8) keeps 2. GGML_VK_FA_WG_PER_CORE=N overrides it.
+    if (ctx->device->vendor_id == VK_VENDOR_ID_AMD && ctx->device->architecture == AMD_RDNA2 && neq1 == 1) {
+        static const int fa_wpc_env = getenv("GGML_VK_FA_WG_PER_CORE") ? atoi(getenv("GGML_VK_FA_WG_PER_CORE")) : 0;
+        if (fa_wpc_env > 0) {
+            fa_wg_per_core = (uint32_t) fa_wpc_env;
+        } else if (!ggml_is_quantized(k_type_eff) || HSK == 576) {
+            fa_wg_per_core = 1;
+        } else if (HSK <= 128) {
+            fa_wg_per_core = 4;
+        }
+    }
     const uint32_t fa_min_kv_per_split = 128u;
 
     if (!xe_fa_opt) {
