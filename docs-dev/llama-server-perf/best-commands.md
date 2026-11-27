@@ -315,6 +315,9 @@ Left out because they still need CPU offload (4096 tokens or less on the GPU): N
 MTP models use `-c 100000` on ROCm (the draft context does not fit larger). Each line was started, answered one chat request, and the VRAM below was read after it. tg is the short-prompt server speed.
 Decode at 100k context (llama-bench, depth 0 -> 100000, t/s): Qwen3.5-9B 62.8 -> 50.3, gemma-4-12b f16 48.1 -> 37.5, gpt-oss-20b q8_0 115 -> 64.8 (see `rx6900xt-results.md`).
 
+
+**2026-11-27 Vulkan on the 6900 XT** (`-dev Vulkan1`, same `-ub` / KV types as the commands below, llama-bench, old -> new; details and all 15 models in `rx6900xt-round-2026-11-27.md`): MoE prefill pp2048 gemma-26B 1489 -> 1579, GLM 873 -> 984; decode tg128 Qwen3.5-9B 58.2 -> 60.3, gemma-12b 45.2 -> 48.7, LFM2.5 115.3 -> 125.0, GLM 65.5 -> 71.3; tg at depth 16384 +2..10 % (Qwen3-14B 35.6 -> 38.1, LFM2.5 106 -> 117, GLM 33.4 -> 36.9). Vulkan is 6-16 % faster than ROCm in dense prefill and 20-32 % slower in MoE prefill, within 0-9 % in decode (ROCm numbers unchanged).
+
 **Qwen3.5-9B (MTP)** (10.8 GiB, short-prompt tg 100 with MTP)
 
 ```
