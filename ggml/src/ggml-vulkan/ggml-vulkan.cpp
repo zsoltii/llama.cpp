@@ -1996,8 +1996,10 @@ static bool ggml_vk_matmul_int_shmem_support(const vk_device& device, const std:
 
     const uint32_t BM = warptile[1];
     const uint32_t BN = warptile[2];
-    // mul_mmq.comp: BK_STEP=1 for MUL_MAT_ID, 4 otherwise.
-    const uint32_t BK_STEP = mul_mat_id ? 1u : 4u;
+    // mul_mmq.comp: BK_STEP=4, except MUL_MAT_ID with a type outside the K-quants and iq3_s (1).
+    const bool bk_step_4 = !mul_mat_id || src0_type == GGML_TYPE_Q2_K || src0_type == GGML_TYPE_Q3_K || src0_type == GGML_TYPE_Q4_K ||
+                           src0_type == GGML_TYPE_Q5_K || src0_type == GGML_TYPE_Q6_K || src0_type == GGML_TYPE_IQ3_S;
+    const uint32_t BK_STEP = bk_step_4 ? 4u : 1u;
 
     const uint32_t buf_a_size = BM * BK_STEP * block_a_size;
     const uint32_t buf_b_size = BN * BK_STEP * block_b_size;
