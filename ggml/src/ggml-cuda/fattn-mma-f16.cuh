@@ -806,8 +806,11 @@ static __device__ __forceinline__ void flash_attn_ext_f16_iter(
     constexpr int stride_tile_V = V_is_K_view ? stride_tile_K : (swz ? nbatch_V2 : nbatch_V2 + 4);
 
     // quantized K/V also needs the 2-stage pipeline, the kernel has no device code without it
+    // (the host dispatches quantized K/V to this kernel on Ampere and newer only: the Turing pass has no quantized config for head size 512)
+#if !defined(TURING_MMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
     static_assert(KV_type == GGML_TYPE_F16 || (DKQ == DV && nbatch_K2 == DKQ/2 && nbatch_V2 == DV/2 && !V_is_K_view && !use_sparse),
         "quantized K/V rows are loaded whole");
+#endif // !defined(TURING_MMA_AVAILABLE) || defined(AMPERE_MMA_AVAILABLE)
     // quantized K/V: the raw tile follows the mask tile, tile_V == tile_K
     char * const raw_KV = (char *) tile_mask + ncols1*(nbatch_fa/2 + 4)*sizeof(half2);
 
