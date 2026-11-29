@@ -199,6 +199,20 @@ The images against the same host builds, Qwen3-14B Q4_K_M, llama-bench:
 
 The container runs at host speed. Not tested yet: `cuda12` on Pascal, the Fedora `vulkan` image on AMD RADV, ROCm architectures other than gfx1030.
 
+### Image update 2026-11-28 (old image -> new image)
+
+New `cuda`, `rocm` and `vulkan` builds (`*-20261128-0137`, `*-latest`) with the upstream merge and the decode/prefill rounds of the last weeks. `cuda12` is unchanged (not rebuilt). llama-bench inside the containers, RX 6900 XT, old image -> new image, tokens/s:
+
+| Model | ROCm tg | ROCm tg@16k | Vulkan pp | Vulkan tg |
+|---|---|---|---|---|
+| Qwen3-14B q8_0 | 45.5 -> 45.4 | 36.7 -> 37.8 (+3 %) | 1188 -> 1189 | 43.7 -> 45.2 (+3 %) |
+| gemma-4-26B-A4B (MTP) | 75.3 -> 78.7 (+5 %) | 66.7 -> 72.2 (+8 %) | 1501 -> 1607 (+7 %) | 77.6 -> 79.6 |
+| GLM-4.7-Flash-REAP-23B | 66.2 -> 77.5 (+17 %) | 48.0 -> 53.7 (+12 %) | 859 -> 999 (+16 %) | 66.2 -> 71.8 (+8 %) |
+| LFM2.5-24B-A2B | 127.0 -> 131.4 (+3 %) | 122.4 -> 126.5 (+3 %) | 2025 -> 2013 | 115.8 -> 125.7 (+9 %) |
+
+Nothing is slower beyond noise; the CUDA image on a T1200 is equal (the test model is small). Not re-tested yet on RTX 3090 / Arc Pro B50 with the new images.
+
+
 # Magyar
 
 ## Mi ez
@@ -401,3 +415,17 @@ Az image-ek ugyanazokhoz a host buildekhez képest, Qwen3-14B Q4_K_M, llama-benc
 | T1200 (4 GB), Qwen3.5-0.8B Q4_K_M | vulkan | 2257 | 125,9 | |
 
 A konténer host sebességgel fut. Még nem tesztelt: `cuda12` Pascalon, a Fedora `vulkan` image AMD RADV-n, a gfx1030-on kívüli ROCm architektúrák.
+
+### Image frissítés 2026-11-28 (régi image -> új image)
+
+Új `cuda`, `rocm` és `vulkan` buildek (`*-20261128-0137`, `*-latest`) az upstream merge-dzsel és az elmúlt hetek decode/prefill köreivel. A `cuda12` változatlan (nem épült újra). llama-bench a konténerekben, RX 6900 XT, régi image -> új image, token/s:
+
+| Modell | ROCm tg | ROCm tg@16k | Vulkan pp | Vulkan tg |
+|---|---|---|---|---|
+| Qwen3-14B q8_0 | 45,5 -> 45,4 | 36,7 -> 37,8 (+3 %) | 1188 -> 1189 | 43,7 -> 45,2 (+3 %) |
+| gemma-4-26B-A4B (MTP) | 75,3 -> 78,7 (+5 %) | 66,7 -> 72,2 (+8 %) | 1501 -> 1607 (+7 %) | 77,6 -> 79,6 |
+| GLM-4.7-Flash-REAP-23B | 66,2 -> 77,5 (+17 %) | 48,0 -> 53,7 (+12 %) | 859 -> 999 (+16 %) | 66,2 -> 71,8 (+8 %) |
+| LFM2.5-24B-A2B | 127,0 -> 131,4 (+3 %) | 122,4 -> 126,5 (+3 %) | 2025 -> 2013 | 115,8 -> 125,7 (+9 %) |
+
+Semmi sem lassabb a zajon túl; a CUDA image T1200-on azonos (a teszt modell kicsi). RTX 3090 / Arc Pro B50 kártyán az új image-ekkel még nem teszteltem.
+

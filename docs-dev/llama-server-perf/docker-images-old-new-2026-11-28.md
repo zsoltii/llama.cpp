@@ -1,7 +1,7 @@
 # Docker images: old against new, speed of `llama-bench` inside the containers, 2026-11-28
 
 Measured 2026-11-28 with `docs-dev/bench-scripts/docker/images-old-new.sh` (`llama-bench -r 2` inside `docker run`, interleaved old new / new old, the host Hugging Face cache mounted
-read-only, `-fa 1 -ngl 99`, each model with the `-ub` and KV cache type of its command in `best-commands.md`). All numbers are tokens/s. Nothing was pushed to Docker Hub.
+read-only, `-fa 1 -ngl 99`, each model with the `-ub` and KV cache type of its command in `best-commands.md`). All numbers are tokens/s. The three images were pushed to Docker Hub on 2026-11-29 (`cuda`, `vulkan`, `rocm`: stamped tag + `-latest`; `cuda12` unchanged).
 
 ## Images
 
