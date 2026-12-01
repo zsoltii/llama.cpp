@@ -99,6 +99,14 @@ or `-dev Vulkan1`. NVIDIA GPUs plugged in after the Docker daemon started may
 need: `--runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all`  instead of `--gpus all`.
 Stop a server on an external GPU with "`docker stop`" (SIGTERM), never kill it.
 
+**Troubleshooting:** `docker: Error response from daemon: AMD CDI spec not found` (or another GPU/CDI error) with `--gpus all` on an NVIDIA machine means the Docker daemon does not see the NVIDIA Container Toolkit, e.g. it was installed while Docker was already running. Fix (Ubuntu, toolkit already installed):
+
+```bash
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+docker run --rm --gpus all ubuntu nvidia-smi    # must list the GPU
+```
+
 ## Speed results
 
 Tokens/s; pp = prompt processing / prefill, tg = generation.
@@ -315,6 +323,14 @@ pl. `-dev CUDA1` vagy `-dev Vulkan1`. A Docker daemon indítása után bedugott
 NVIDIA kártyához a `--gpus all` helyett kellhet:
 `--runtime nvidia -e NVIDIA_VISIBLE_DEVICES=all`
 Külső GPU-n futó szervert "`docker stop`"-pal állíts le (SIGTERM), ne ölj ki.
+
+**Hibaelhárítás:** ha NVIDIA gépen a `--gpus all` a `docker: Error response from daemon: AMD CDI spec not found` (vagy más GPU/CDI) hibát adja, a Docker daemon nem látja az NVIDIA Container Toolkitet, pl. mert a Docker már futott a telepítéskor. Megoldás (Ubuntu, a toolkit telepítve van):
+
+```bash
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+docker run --rm --gpus all ubuntu nvidia-smi    # ki kell írnia a GPU-t
+```
 
 ## Sebesség eredmények
 
